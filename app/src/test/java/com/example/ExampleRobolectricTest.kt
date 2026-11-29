@@ -1440,4 +1440,44 @@ class ExampleRobolectricTest {
         assertFalse(com.example.core.LeonRuntimePrefs.isAlwaysReadyActive(context))
         assertFalse(com.example.core.LeonRuntimePrefs.isContinuousModeActive(context))
     }
+
+    @Test
+    fun `companion small talk responds warmly to kaisi ho and kya kar rahi ho`() {
+        val telemetry = DeviceTelemetry(batteryPercent = 82)
+
+        val howAreYou = LocalCommandRouter.tryFastPath(
+            rawPrompt = "ही लिया कैसी हो",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(howAreYou)
+        assertTrue(howAreYou!!.replyText.contains("मैं ठीक हूँ"))
+        assertTrue(howAreYou.replyText.contains("बस आप बताइए"))
+
+        val whatDoing = LocalCommandRouter.tryFastPath(
+            rawPrompt = "तुम क्या कर रही हो",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(whatDoing)
+        assertTrue(whatDoing!!.replyText.contains("मैं आपका इंतज़ार कर रही थी"))
+
+        val userFine = LocalCommandRouter.tryFastPath(
+            rawPrompt = "मैं भी ठीक हूँ",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(userFine)
+        assertTrue(userFine!!.replyText.contains("अच्छा लगा"))
+    }
 }
+

@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -36,9 +38,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.example.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -177,16 +184,53 @@ fun LeonAppNavigation() {
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(DeepObsidian)
+    ) {
         val useRail = maxWidth >= 700.dp
+        val isHud = currentRoute == ROUTE_HUD
+
+        if (!isHud) {
+            Image(
+                painter = painterResource(id = R.drawable.img_ali_hud_bg_1795858311791),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.26f,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = if (isHud) {
+                            listOf(
+                                DeepObsidian,
+                                Color(0xFF160E30),
+                                DeepObsidian
+                            )
+                        } else {
+                            listOf(
+                                DeepObsidian.copy(alpha = 0.76f),
+                                DeepObsidian.copy(alpha = 0.72f),
+                                DeepObsidian.copy(alpha = 0.90f)
+                            )
+                        }
+                    )
+                )
+        )
 
         Scaffold(
-            containerColor = DeepObsidian,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(containerColor = MidnightSlate) {
+                    NavigationBar(containerColor = MidnightSlate.copy(alpha = 0.92f)) {
                         leonDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationBarItem(
@@ -227,7 +271,7 @@ fun LeonAppNavigation() {
                     .padding(innerPadding)
             ) {
                 if (useRail) {
-                    NavigationRail(containerColor = MidnightSlate) {
+                    NavigationRail(containerColor = MidnightSlate.copy(alpha = 0.92f)) {
                         leonDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationRailItem(

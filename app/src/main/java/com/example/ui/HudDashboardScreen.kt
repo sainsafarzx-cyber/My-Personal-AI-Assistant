@@ -31,7 +31,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -111,12 +113,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.LeonRuntimePrefs
 import com.example.data.AssistantLanguage
@@ -631,6 +636,7 @@ fun HudDashboardScreen(
             LeonOrbHeader(
                 orbState = if (isSpeaking) VoiceOrbState.SPEAKING else orbState,
                 isThinking = isThinking,
+                compactMode = messages.isNotEmpty() || isThinking,
                 partialTranscript = partialTranscript,
                 alwaysReadyRunning = alwaysReadyRunning,
                 continuousConversationActive = continuousConversationActive,
@@ -729,6 +735,7 @@ fun HudDashboardScreen(
                 when (conversationsState) {
                     is UiState.Loading -> {
                         Box(
+                            contentAlignment = Alignment.BottomCenter,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
@@ -760,6 +767,7 @@ fun HudDashboardScreen(
                     is UiState.Success -> {
                         if (messages.isEmpty() && !isThinking) {
                             Box(
+                                contentAlignment = Alignment.BottomCenter,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .verticalScroll(rememberScrollState())
@@ -862,10 +870,10 @@ private fun SuggestionsStrip(
                     )
                 },
                 colors = AssistChipDefaults.assistChipColors(
-                    containerColor = HudSurface,
+                    containerColor = HudSurface.copy(alpha = 0.72f),
                     labelColor = MaterialTheme.colorScheme.onSurface
                 ),
-                border = BorderStroke(1.dp, HudBorder)
+                border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.45f))
             )
         }
     }
@@ -891,10 +899,10 @@ private fun CommandInputDock(
     }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = ArcCyan,
-        unfocusedBorderColor = HudBorder,
-        focusedContainerColor = HudSurface,
-        unfocusedContainerColor = HudSurface
+        focusedBorderColor = NeuralViolet,
+        unfocusedBorderColor = NeuralViolet.copy(alpha = 0.45f),
+        focusedContainerColor = HudSurface.copy(alpha = 0.76f),
+        unfocusedContainerColor = HudSurface.copy(alpha = 0.70f)
     )
 
     Row(
@@ -909,7 +917,7 @@ private fun CommandInputDock(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(HudSurface)
+                .background(HudSurface.copy(alpha = 0.76f))
                 .testTag("photo_analyze_button")
         ) {
             Icon(
@@ -994,9 +1002,9 @@ private fun TelemetryRibbon(
     onEmergencyStop: () -> Unit
 ) {
     Surface(
-        color = HudSurface,
+        color = HudSurface.copy(alpha = 0.68f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, HudBorder),
+        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.40f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1306,6 +1314,7 @@ private fun TelemetryChip(
 private fun LeonOrbHeader(
     orbState: VoiceOrbState,
     isThinking: Boolean,
+    compactMode: Boolean,
     partialTranscript: String,
     alwaysReadyRunning: Boolean,
     continuousConversationActive: Boolean,
@@ -1355,84 +1364,178 @@ private fun LeonOrbHeader(
         VoiceOrbState.SPEAKING -> "ALI AI SPEAKING..."
     }
 
+    if (!compactMode) {
+        Surface(
+            color = HudSurface.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.52f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_ali_top_hero_1795870496530),
+                    contentDescription = "ALI AI Companion Portrait",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    DeepObsidian.copy(alpha = 0.56f),
+                                    Color.Transparent,
+                                    DeepObsidian.copy(alpha = 0.90f)
+                                )
+                            )
+                        )
+                )
+
+                // Top header bar: ALI AI branding + 24/7 toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "अली • ALI AI",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = ArcCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (ownerName.isNotBlank()) {
+                            Text(
+                                text = "CREATOR: $ownerName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldTelemetry,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("hud_owner_badge")
+                            )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            onClick = { onToggleAlwaysReady(!alwaysReadyRunning) },
+                            color = if (alwaysReadyRunning) EmeraldTelemetry.copy(alpha = 0.24f) else HudSurfaceElevated.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (alwaysReadyRunning) EmeraldTelemetry else NeuralViolet.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("hud_always_ready_toggle")
+                        ) {
+                            Text(
+                                text = if (alwaysReadyRunning) "24/7 ON" else "24/7 OFF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (alwaysReadyRunning) EmeraldTelemetry else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                        if (alwaysReadyRunning && lockScreenModeEnabled) {
+                            Text(
+                                text = "LOCK SAFE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ArcCyan,
+                                modifier = Modifier.testTag("hud_lock_ready_badge")
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-center glowing Voice Orb & status over hero portrait
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp, start = 12.dp, end = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VoiceOrbButton(
+                        orbSize = 64.dp,
+                        rotationAngle = rotationState.value,
+                        pulseScale = pulseState.value,
+                        continuousConversationActive = continuousConversationActive,
+                        onOrbClick = onOrbClick
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (effectiveState == VoiceOrbState.ACTIVE_LISTENING || continuousConversationActive) {
+                            EmeraldTelemetry
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (partialTranscript.isNotBlank()) {
+                        Text(
+                            text = "\"$partialTranscript\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ArcCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Surface(
-        color = HudSurface.copy(alpha = 0.72f),
+        color = HudSurface.copy(alpha = 0.64f),
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.48f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
+            Image(
+                painter = painterResource(id = R.drawable.img_ali_top_hero_1795870496530),
+                contentDescription = "ALI AI Companion Portrait",
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(50.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onOrbClick)
-                    .drawWithCache {
-                        val radialBrush = Brush.radialGradient(
-                            colors = listOf(
-                                ArcCyan.copy(alpha = 0.35f),
-                                NeuralViolet.copy(alpha = 0.14f),
-                                Color.Transparent
-                            )
-                        )
-                        val arcStroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                        val innerStroke = Stroke(width = 1.5.dp.toPx())
-                        val centerOffset = Offset(size.width / 2f, size.height / 2f)
-                        val baseRadius = (size.minDimension / 2f) * 0.88f
+                    .border(1.5.dp, NeuralViolet.copy(alpha = 0.8f), CircleShape)
+            )
 
-                        onDrawBehind {
-                            val r = baseRadius * pulseState.value
-                            drawCircle(brush = radialBrush, radius = r)
-                            rotate(rotationState.value) {
-                                drawArc(
-                                    color = ArcCyan,
-                                    startAngle = 0f,
-                                    sweepAngle = 110f,
-                                    useCenter = false,
-                                    style = arcStroke
-                                )
-                                drawArc(
-                                    color = NeuralViolet,
-                                    startAngle = 180f,
-                                    sweepAngle = 110f,
-                                    useCenter = false,
-                                    style = arcStroke
-                                )
-                            }
-                            drawCircle(
-                                color = ArcCyan.copy(alpha = 0.55f),
-                                radius = r * 0.54f,
-                                style = innerStroke,
-                                center = centerOffset
-                            )
-                        }
-                    }
-                    .testTag("voice_orb_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Mic,
-                    contentDescription = if (continuousConversationActive) {
-                        "Stop continuous voice conversation"
-                    } else {
-                        "Activate ALI AI Voice Command"
-                    },
-                    tint = if (continuousConversationActive) EmeraldTelemetry else ArcCyan,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
+            VoiceOrbButton(
+                orbSize = 58.dp,
+                rotationAngle = rotationState.value,
+                pulseScale = pulseState.value,
+                continuousConversationActive = continuousConversationActive,
+                onOrbClick = onOrbClick
+            )
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "अली • ALI AI",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = ArcCyan
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ArcCyan,
+                    fontWeight = FontWeight.Bold
                 )
                 if (ownerName.isNotBlank()) {
                     Text(
@@ -1452,13 +1555,15 @@ private fun LeonOrbHeader(
                         EmeraldTelemetry
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (partialTranscript.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "\"$partialTranscript\"",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1494,6 +1599,75 @@ private fun LeonOrbHeader(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VoiceOrbButton(
+    orbSize: androidx.compose.ui.unit.Dp,
+    rotationAngle: Float,
+    pulseScale: Float,
+    continuousConversationActive: Boolean,
+    onOrbClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(orbSize)
+            .clip(CircleShape)
+            .clickable(onClick = onOrbClick)
+            .drawWithCache {
+                val radialBrush = Brush.radialGradient(
+                    colors = listOf(
+                        NeuralViolet.copy(alpha = 0.50f),
+                        ArcCyan.copy(alpha = 0.22f),
+                        Color.Transparent
+                    )
+                )
+                val arcStroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                val innerStroke = Stroke(width = 1.5.dp.toPx())
+                val centerOffset = Offset(size.width / 2f, size.height / 2f)
+                val baseRadius = (size.minDimension / 2f) * 0.88f
+
+                onDrawBehind {
+                    val r = baseRadius * pulseScale
+                    drawCircle(brush = radialBrush, radius = r)
+                    rotate(rotationAngle) {
+                        drawArc(
+                            color = ArcCyan,
+                            startAngle = 0f,
+                            sweepAngle = 110f,
+                            useCenter = false,
+                            style = arcStroke
+                        )
+                        drawArc(
+                            color = NeuralViolet,
+                            startAngle = 180f,
+                            sweepAngle = 110f,
+                            useCenter = false,
+                            style = arcStroke
+                        )
+                    }
+                    drawCircle(
+                        color = ArcCyan.copy(alpha = 0.55f),
+                        radius = r * 0.54f,
+                        style = innerStroke,
+                        center = centerOffset
+                    )
+                }
+            }
+            .testTag("voice_orb_button")
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Mic,
+            contentDescription = if (continuousConversationActive) {
+                "Stop continuous voice conversation"
+            } else {
+                "Activate ALI AI Voice Command"
+            },
+            tint = if (continuousConversationActive) EmeraldTelemetry else ArcCyan,
+            modifier = Modifier.size(26.dp)
+        )
     }
 }
 
@@ -1706,8 +1880,8 @@ private fun EmptyLeonWelcomeCard(
     onWakePhraseClick: () -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = HudSurface),
-        border = BorderStroke(1.dp, HudBorder),
+        colors = CardDefaults.cardColors(containerColor = HudSurface.copy(alpha = 0.68f)),
+        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.48f)),
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1784,9 +1958,9 @@ private fun ConversationBubble(
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
     ) {
         Surface(
-            color = if (isUser) UserBubbleBg else HudSurface,
+            color = if (isUser) UserBubbleBg else HudSurface.copy(alpha = 0.78f),
             shape = if (isUser) UserBubbleShape else ModelBubbleShape,
-            border = if (isUser) UserBubbleBorder else ModelBubbleBorder,
+            border = if (isUser) UserBubbleBorder else BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.42f)),
             modifier = Modifier.widthIn(max = 520.dp)
         ) {
             Row(
