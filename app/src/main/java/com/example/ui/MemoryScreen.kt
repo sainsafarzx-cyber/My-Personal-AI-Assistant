@@ -120,6 +120,8 @@ fun MemoryScreen(
 
     var speedSlider by remember(prefs.voiceSpeed) { mutableFloatStateOf(prefs.voiceSpeed.toFloat()) }
     var pitchSlider by remember { mutableFloatStateOf(viewModel.getVoicePitch()) }
+    var humanVoiceEnabled by remember { mutableStateOf(viewModel.isHumanNeuralVoiceEnabled()) }
+    var humanVoicePersona by remember { mutableStateOf(viewModel.getHumanVoicePersona()) }
     var ownerNameInput by remember(prefs.ownerName) { mutableStateOf(prefs.ownerName) }
     var taglineInput by remember(prefs.creatorTagline) { mutableStateOf(prefs.creatorTagline) }
     var showAddMemory by remember { mutableStateOf(false) }
@@ -325,6 +327,64 @@ fun MemoryScreen(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Human Neural Voice (इंसान जैसी आवाज़)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Natural expressive human female voice via Firebase AI (auto-falls back to sweet offline voice when no internet)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = humanVoiceEnabled,
+                            onCheckedChange = { enabled ->
+                                humanVoiceEnabled = enabled
+                                viewModel.updateHumanNeuralVoiceEnabled(enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = DeepObsidian,
+                                checkedTrackColor = ArcCyan
+                            ),
+                            modifier = Modifier.testTag("human_voice_switch")
+                        )
+                    }
+
+                    if (humanVoiceEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Human Voice Persona",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ArcCyan
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.core.LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS.forEach { persona ->
+                                    val personaLabel = when (persona) {
+                                        "Aoede" -> "Aoede (मधुर)"
+                                        "Kore" -> "Kore (फ़्रेश)"
+                                        "Leda" -> "Leda (प्यारी)"
+                                        else -> persona
+                                    }
+                                    FilterChip(
+                                        selected = humanVoicePersona == persona,
+                                        onClick = {
+                                            humanVoicePersona = persona
+                                            viewModel.updateHumanVoicePersona(persona)
+                                        },
+                                        label = { Text(personaLabel) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Column {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Sweet Girl Voice Pitch (मीठी सुरीली आवाज़)", style = MaterialTheme.typography.bodyMedium)
@@ -347,12 +407,12 @@ fun MemoryScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = "Test Sweet Fresh Girl Voice",
+                                contentDescription = "Test Human & Sweet Girl Voice",
                                 tint = ArcCyan,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.size(8.dp))
-                            Text("Test Sweet Girl Voice (आवाज़ सुनें)", color = ArcCyan)
+                            Text("Test Human Voice (आवाज़ सुनें)", color = ArcCyan)
                         }
                     }
 

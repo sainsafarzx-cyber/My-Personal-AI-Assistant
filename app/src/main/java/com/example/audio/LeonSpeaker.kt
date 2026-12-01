@@ -127,10 +127,57 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
     ) {
         val cleaned = cleanForSpeech(text)
         if (cleaned.isBlank()) return
+        val ctx = context.applicationContext
+        appContext = ctx
         _isSpeaking.value = true
-        init(context)
+        SilentSpeechAudioGate.forceUnmuteBeforeSpeech(ctx)
+        init(ctx)
 
+        if (queueMode == TextToSpeech.QUEUE_FLUSH) {
+            pendingQueue.clear()
+            HumanNeuralVoiceEngine.stop()
+        }
+
+        val neuralEnabled = LeonRuntimePrefs.isHumanNeuralVoiceEnabled(ctx)
+        if (neuralEnabled && queueMode == TextToSpeech.QUEUE_FLUSH) {
+            runCatching { tts?.stop() }
+            val startedNeural = HumanNeuralVoiceEngine.speak(
+                context = ctx,
+                cleanedText = cleaned,
+                language = language,
+                speed = speed,
+                onPlaybackStarted = {
+                    _activeLocaleTag.value = "${language.localeTag} (Human Neural)"
+                    _activeVoiceName.value = "Gemini ${LeonRuntimePrefs.getHumanVoicePersona(ctx)}"
+                    _isSpeaking.value = true
+                    mainHandler.removeCallbacks(watchdogRunnable)
+                    mainHandler.postDelayed(watchdogRunnable, UTTERANCE_WATCHDOG_MAX_MS)
+                },
+                onFinished = {
+                    finishSpeakingCleanup(notifyIdle = true)
+                },
+                onFallbackToLocalTts = {
+                    speakViaLocalTts(ctx, cleaned, language, speed, queueMode)
+                }
+            )
+            if (startedNeural) {
+                return
+            }
+        }
+
+        speakViaLocalTts(ctx, cleaned, language, speed, queueMode)
+    }
+
+    private fun speakViaLocalTts(
+        context: Context,
+        cleaned: String,
+        language: AssistantLanguage,
+        speed: Float,
+        queueMode: Int
+    ) {
+        init(context)
         mainHandler.post {
+            SilentSpeechAudioGate.forceUnmuteBeforeSpeech(context)
             val engine = tts
             if (!_ttsReady.value || engine == null) {
                 if (queueMode == TextToSpeech.QUEUE_FLUSH) {
@@ -144,6 +191,7 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
     }
 
     fun stop(notifyIdle: Boolean = true) {
+        HumanNeuralVoiceEngine.stop()
         mainHandler.post {
             pendingQueue.clear()
             lastAttemptedWasPhoneticFallback = true
@@ -153,6 +201,7 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
     }
 
     fun release() {
+        HumanNeuralVoiceEngine.stop()
         mainHandler.post {
             pendingQueue.clear()
             mainHandler.removeCallbacks(watchdogRunnable)

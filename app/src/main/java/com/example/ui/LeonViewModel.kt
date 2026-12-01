@@ -16,6 +16,7 @@ import com.example.ai.CallReceptionistEngine
 import com.example.ai.HumanWisdomEngine
 import com.example.ai.LocalCommandRouter
 import com.example.ai.PublicKnowledgeFallback
+import com.example.audio.HumanNeuralVoiceEngine
 import com.example.audio.LeonSpeaker
 import com.example.automation.LeonActionExecutor
 import com.example.core.LeonRuntimePrefs
@@ -79,6 +80,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -200,7 +202,12 @@ class LeonViewModel(
     private val _voiceRepliesEnabled = MutableStateFlow(true)
     val voiceRepliesEnabled: StateFlow<Boolean> = _voiceRepliesEnabled.asStateFlow()
 
-    val isSpeaking: StateFlow<Boolean> = LeonSpeaker.isSpeaking
+    val isSpeaking: StateFlow<Boolean> = combine(
+        LeonSpeaker.isSpeaking,
+        HumanNeuralVoiceEngine.isSpeaking
+    ) { localSpeaking, neuralSpeaking ->
+        localSpeaking || neuralSpeaking
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LeonSpeaker.isSpeaking.value || HumanNeuralVoiceEngine.isSpeaking.value)
 
     private val _newsState = MutableStateFlow(NewsUiState())
     val newsState: StateFlow<NewsUiState> = _newsState.asStateFlow()
@@ -1279,9 +1286,24 @@ class LeonViewModel(
         LeonRuntimePrefs.setVoicePitch(appContext, pitch)
     }
 
+    fun isHumanNeuralVoiceEnabled(): Boolean = LeonRuntimePrefs.isHumanNeuralVoiceEnabled(appContext)
+
+    fun updateHumanNeuralVoiceEnabled(enabled: Boolean) {
+        LeonRuntimePrefs.setHumanNeuralVoiceEnabled(appContext, enabled)
+        if (!enabled) {
+            HumanNeuralVoiceEngine.stop()
+        }
+    }
+
+    fun getHumanVoicePersona(): String = LeonRuntimePrefs.getHumanVoicePersona(appContext)
+
+    fun updateHumanVoicePersona(persona: String) {
+        LeonRuntimePrefs.setHumanVoicePersona(appContext, persona)
+    }
+
     fun testSweetGirlVoice() {
         speakOutLoud(
-            "नमस्ते बॉस! मैं अली बोल रही हूँ, मेरी आवाज़ अब बिल्कुल मीठी, सुरीली और फ्रेश है!",
+            "नमस्ते बॉस! मैं अली बोल रही हूँ, मेरी आवाज़ अब बिल्कुल इंसान जैसी नैचुरल, मीठी और फ्रेश है!",
             AssistantLanguage.HINDI,
             currentVoiceSpeed()
         )

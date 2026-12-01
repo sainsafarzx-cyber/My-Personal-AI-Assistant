@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.example.audio.SilentSpeechAudioGate
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -197,6 +198,9 @@ fun HudDashboardScreen(
     val latestIsFgListening by rememberUpdatedState(isFgListening)
 
     val destroyFgRecognizer: () -> Unit = {
+        if (isFgListening) {
+            SilentSpeechAudioGate.suppressMicStopBeep(context)
+        }
         runCatching {
             fgRecognizer?.cancel()
             fgRecognizer?.destroy()
@@ -285,11 +289,13 @@ fun HudDashboardScreen(
                 override fun onReadyForSpeech(params: Bundle?) {
                     isFgListening = true
                     consecutiveRecErrors = 0
+                    SilentSpeechAudioGate.onRecognizerReady(context)
                     viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, "")
                 }
 
                 override fun onBeginningOfSpeech() {
                     isFgListening = true
+                    SilentSpeechAudioGate.onRecognizerSpeechStarted(context)
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -297,6 +303,7 @@ fun HudDashboardScreen(
 
                 override fun onEndOfSpeech() {
                     isFgListening = false
+                    SilentSpeechAudioGate.suppressMicStopBeep(context)
                 }
 
                 override fun onError(error: Int) {
@@ -374,6 +381,7 @@ fun HudDashboardScreen(
                 }
             }
             isFgListening = true
+            SilentSpeechAudioGate.suppressMicStartBeep(context)
             created.startListening(listenIntent)
             true
         }.getOrDefault(false)
@@ -391,6 +399,7 @@ fun HudDashboardScreen(
     val startVoiceCapture: () -> Unit = {
         if (isFgListening) {
             isFgListening = false
+            SilentSpeechAudioGate.suppressMicStopBeep(context)
             runCatching { fgRecognizer?.stopListening() }
         } else {
             startRecognizerSession(preferOffline = !latestInternetConnected)

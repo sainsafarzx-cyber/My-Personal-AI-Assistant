@@ -1582,5 +1582,95 @@ class ExampleRobolectricTest {
         com.example.vision.OfflineCameraVisionAnalyzer.ensureMlKitAccelerationStorageReady(context)
         assertEquals(2, storageFile.readBytes().size)
     }
+
+    @Test
+    fun `silent speech audio gate suppresses mic chimes and restores cleanly before speech`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.audio.SilentSpeechAudioGate.resetForTest()
+        assertFalse(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
+
+        com.example.audio.SilentSpeechAudioGate.suppressMicStartBeep(context)
+        assertTrue(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
+        val epochAfterStart = com.example.audio.SilentSpeechAudioGate.currentEpoch()
+        assertTrue(epochAfterStart >= 1L)
+
+        com.example.audio.SilentSpeechAudioGate.onRecognizerReady(context)
+        com.example.audio.SilentSpeechAudioGate.onRecognizerSpeechStarted(context)
+
+        com.example.audio.SilentSpeechAudioGate.suppressMicStopBeep(context)
+        assertTrue(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
+        assertTrue(com.example.audio.SilentSpeechAudioGate.currentEpoch() > epochAfterStart)
+
+        com.example.audio.SilentSpeechAudioGate.forceUnmuteBeforeSpeech(context)
+        assertFalse(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
+    }
+
+    @Test
+    fun `human neural voice preferences and audio payload decoder work accurately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        assertTrue(com.example.core.LeonRuntimePrefs.isHumanNeuralVoiceEnabled(context))
+        assertEquals("Aoede", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Kore")
+        assertEquals("Kore", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "UnknownPersona")
+        assertEquals("Aoede", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+
+        com.example.core.LeonRuntimePrefs.setHumanNeuralVoiceEnabled(context, false)
+        assertFalse(com.example.core.LeonRuntimePrefs.isHumanNeuralVoiceEnabled(context))
+        com.example.core.LeonRuntimePrefs.setHumanNeuralVoiceEnabled(context, true)
+        assertTrue(com.example.core.LeonRuntimePrefs.isHumanNeuralVoiceEnabled(context))
+
+        assertEquals(
+            24_000,
+            com.example.audio.HumanNeuralVoiceEngine.parseSampleRateFromMimeType("audio/pcm;rate=24000")
+        )
+        assertEquals(
+            16_000,
+            com.example.audio.HumanNeuralVoiceEngine.parseSampleRateFromMimeType("audio/L16;codec=pcm;rate=16000")
+        )
+        assertEquals(
+            24_000,
+            com.example.audio.HumanNeuralVoiceEngine.parseSampleRateFromMimeType("")
+        )
+
+        val rawPcm = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val decodedRaw = com.example.audio.HumanNeuralVoiceEngine.decodeAudioPayload(
+            rawPcm,
+            "audio/pcm;rate=24000"
+        )
+        assertEquals(24_000, decodedRaw.sampleRateHz)
+        assertEquals(4, decodedRaw.pcmBytes.size)
+
+        // Minimal 44-byte RIFF/WAVE header + 4 bytes of PCM data at 22050 Hz
+        val wavHeader = ByteArray(48)
+        wavHeader[0] = 'R'.code.toByte()
+        wavHeader[1] = 'I'.code.toByte()
+        wavHeader[2] = 'F'.code.toByte()
+        wavHeader[3] = 'F'.code.toByte()
+        // Sample rate 22050 = 0x00005622 little-endian at offset 24..27
+        wavHeader[24] = 0x22
+        wavHeader[25] = 0x56
+        wavHeader[26] = 0x00
+        wavHeader[27] = 0x00
+        // "data" subchunk id at offset 36..39 with size 4
+        wavHeader[36] = 'd'.code.toByte()
+        wavHeader[37] = 'a'.code.toByte()
+        wavHeader[38] = 't'.code.toByte()
+        wavHeader[39] = 'a'.code.toByte()
+        wavHeader[40] = 0x04
+        wavHeader[44] = 0x11
+        wavHeader[45] = 0x22
+        wavHeader[46] = 0x33
+        wavHeader[47] = 0x44
+        val decodedWav = com.example.audio.HumanNeuralVoiceEngine.decodeAudioPayload(
+            wavHeader,
+            "audio/wav"
+        )
+        assertEquals(22_050, decodedWav.sampleRateHz)
+        assertEquals(4, decodedWav.pcmBytes.size)
+        assertEquals(0x11.toByte(), decodedWav.pcmBytes[0])
+    }
 }
 

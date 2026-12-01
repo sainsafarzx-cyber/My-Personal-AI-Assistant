@@ -21,8 +21,12 @@ object LeonRuntimePrefs {
     private const val KEY_LANGUAGE_CODE = "language_code"
     private const val KEY_VOICE_SPEED = "voice_speed"
     private const val KEY_VOICE_PITCH = "voice_pitch"
+    private const val KEY_HUMAN_NEURAL_VOICE_ENABLED = "human_neural_voice_enabled"
+    private const val KEY_HUMAN_VOICE_PERSONA = "human_voice_persona"
 
     const val DEFAULT_SWEET_VOICE_PITCH = 1.14f
+    const val DEFAULT_HUMAN_VOICE_PERSONA = "Aoede"
+    val SUPPORTED_HUMAN_VOICE_PERSONAS = listOf("Aoede", "Kore", "Leda")
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -75,6 +79,24 @@ object LeonRuntimePrefs {
 
     fun setVoicePitch(context: Context, pitch: Float) {
         prefs(context).edit().putFloat(KEY_VOICE_PITCH, pitch.coerceIn(0.85f, 1.40f)).apply()
+    }
+
+    fun isHumanNeuralVoiceEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HUMAN_NEURAL_VOICE_ENABLED, true)
+
+    fun setHumanNeuralVoiceEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HUMAN_NEURAL_VOICE_ENABLED, enabled).apply()
+    }
+
+    fun getHumanVoicePersona(context: Context): String {
+        val saved = prefs(context).getString(KEY_HUMAN_VOICE_PERSONA, DEFAULT_HUMAN_VOICE_PERSONA)
+            ?: DEFAULT_HUMAN_VOICE_PERSONA
+        return if (saved in SUPPORTED_HUMAN_VOICE_PERSONAS) saved else DEFAULT_HUMAN_VOICE_PERSONA
+    }
+
+    fun setHumanVoicePersona(context: Context, persona: String) {
+        val normalized = if (persona in SUPPORTED_HUMAN_VOICE_PERSONAS) persona else DEFAULT_HUMAN_VOICE_PERSONA
+        prefs(context).edit().putString(KEY_HUMAN_VOICE_PERSONA, normalized).apply()
     }
 
     fun hasMicPermission(context: Context): Boolean =

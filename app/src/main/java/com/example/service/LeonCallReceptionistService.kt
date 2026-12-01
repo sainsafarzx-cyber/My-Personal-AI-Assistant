@@ -32,6 +32,7 @@ import com.example.R
 import com.example.ai.AliAiBrain
 import com.example.ai.CallReceptionistEngine
 import com.example.audio.LeonSpeaker
+import com.example.audio.SilentSpeechAudioGate
 import com.example.data.AssistantLanguage
 import com.example.data.LeonDatabase
 import com.example.data.LeonRepository
@@ -301,15 +302,21 @@ class LeonCallReceptionistService : Service() {
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext)
                 callerRecognizer = recognizer
                 recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        SilentSpeechAudioGate.onRecognizerReady(applicationContext)
+                    }
+                    override fun onBeginningOfSpeech() {
+                        SilentSpeechAudioGate.onRecognizerSpeechStarted(applicationContext)
+                    }
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {
+                        SilentSpeechAudioGate.suppressMicStopBeep(applicationContext)
                         CallReceptionistBridge.setListeningCaller(false)
                     }
 
                     override fun onError(error: Int) {
+                        SilentSpeechAudioGate.suppressMicStopBeep(applicationContext)
                         CallReceptionistBridge.setListeningCaller(false)
                         if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                             if (turnIndex == 0 && !activeCallEndedByUsOrCarrier) {
@@ -338,8 +345,10 @@ class LeonCallReceptionistService : Service() {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
+                SilentSpeechAudioGate.suppressMicStartBeep(applicationContext)
                 recognizer.startListening(recIntent)
             }.onFailure {
+                SilentSpeechAudioGate.forceUnmuteBeforeSpeech(applicationContext)
                 CallReceptionistBridge.setListeningCaller(false)
                 Log.w(TAG, "Unable to listen for caller speech", it)
             }
@@ -475,6 +484,9 @@ class LeonCallReceptionistService : Service() {
 
     private fun stopCallerRecognizer() {
         mainHandler.post {
+            if (callerRecognizer != null) {
+                SilentSpeechAudioGate.suppressMicStopBeep(applicationContext)
+            }
             runCatching {
                 callerRecognizer?.cancel()
                 callerRecognizer?.destroy()
