@@ -1595,7 +1595,9 @@ class ExampleRobolectricTest {
         assertTrue(epochAfterStart >= 1L)
 
         com.example.audio.SilentSpeechAudioGate.onRecognizerReady(context)
+        assertTrue(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
         com.example.audio.SilentSpeechAudioGate.onRecognizerSpeechStarted(context)
+        assertTrue(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
 
         com.example.audio.SilentSpeechAudioGate.suppressMicStopBeep(context)
         assertTrue(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())

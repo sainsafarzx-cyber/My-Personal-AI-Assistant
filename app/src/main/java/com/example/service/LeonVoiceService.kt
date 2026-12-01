@@ -883,6 +883,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     recorderInitOk = true
                     recorder.startRecording()
                     val frame = ShortArray(800)
+                    var warmupFrames = 0
+                    var noiseFloorRms = 600.0
                     var consecutiveHotFrames = 0
                     while (isActive && alwaysReadyMode) {
                         if (VoiceServiceBridge.foregroundMicActive.value ||
@@ -895,20 +897,27 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
+                            // Skip mic startup click/pop frames
+                            if (warmupFrames < 4) {
+                                warmupFrames++
+                                continue
+                            }
                             var sumSq = 0.0
                             for (i in 0 until read) {
                                 val s = frame[i].toDouble()
                                 sumSq += s * s
                             }
                             val rms = sqrt(sumSq / read)
-                            if (rms > 850.0) {
+                            val threshold = maxOf(1650.0, noiseFloorRms * 2.5)
+                            if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (consecutiveHotFrames >= 3) {
+                                if (consecutiveHotFrames >= 4) {
                                     detectedSpeech = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
+                                noiseFloorRms = (noiseFloorRms * 0.90) + (rms * 0.10)
                             }
                         } else {
                             delay(80L)
@@ -934,11 +943,10 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         startListeningInternal()
                     }
                 } else if (!recorderInitOk) {
-                    delay(4_500L)
+                    delay(1_200L)
                     if (isActive && alwaysReadyMode) {
                         mainHandler.post {
-                            bypassVadOnce = true
-                            startListeningInternal()
+                            scheduleListen(200L)
                         }
                     }
                 }
@@ -1099,8 +1107,10 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                                 SpeechRecognizer.ERROR_NETWORK,
                                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                                 SpeechRecognizer.ERROR_SERVER -> 3500L
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1500L
-                                else -> 500L
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1200L
+                                else -> 800L
                             }
                             scheduleListen(backoff)
                         }

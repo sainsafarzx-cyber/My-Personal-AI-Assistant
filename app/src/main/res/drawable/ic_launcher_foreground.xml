@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ali_ai_icon_1795856602036"
+        android:drawable="@drawable/img_ali_ai_launcher_1796127923427"
         android:gravity="center" />
 </layer-list>

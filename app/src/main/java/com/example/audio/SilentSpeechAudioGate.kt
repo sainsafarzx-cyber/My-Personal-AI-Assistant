@@ -10,28 +10,37 @@ import android.util.Log
 private const val TAG = "SilentSpeechAudioGate"
 
 /**
- * Silences the annoying Android/Google SpeechRecognizer start & stop "tuk-tuk" earcons
- * by temporarily muting system/media chime streams strictly across the recognizer's
- * earcon emission windows, with strict epoch tracking, DND-permission checks, and a
- * guaranteed max-duration safety watchdog so device audio is never left muted.
+ * Keeps Android/Google SpeechRecognizer completely silent (zero start/tick/stop "tuk-tuk" earcons)
+ * across the entire active recognition window, then cleanly restores device audio streams once
+ * recognition completes or right before ALI AI speaks.
+ *
+ * Includes:
+ * - Full-session muting from startListening() through 480ms past onEndOfSpeech()/onError()/stop().
+ * - Dual-layer mute (ADJUST_MUTE with safe setStreamVolume fallback if OEM ignores ADJUST_MUTE).
+ * - DND-permission check before touching STREAM_NOTIFICATION.
+ * - Guaranteed max-duration safety watchdogs + immediate forceUnmuteBeforeSpeech().
  */
 object SilentSpeechAudioGate {
 
-    private const val READY_UNMUTE_DELAY_MS = 260L
-    private const val SPEECH_STARTED_UNMUTE_DELAY_MS = 90L
-    private const val STOP_BEEP_SUPPRESS_WINDOW_MS = 340L
-    private const val HARD_WATCHDOG_TIMEOUT_MS = 1_500L
+    private const val STOP_BEEP_SUPPRESS_WINDOW_MS = 480L
+    private const val LISTENING_WATCHDOG_TIMEOUT_MS = 15_000L
+    private const val STOP_WATCHDOG_TIMEOUT_MS = 1_800L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
     private var appContext: Context? = null
     private var muteActive = false
+    private var listeningSessionActive = false
     private var muteEpoch = 0L
 
     private var didMuteMusic = false
     private var didMuteSystem = false
     private var didMuteNotification = false
+
+    private var savedMusicVolume: Int? = null
+    private var savedSystemVolume: Int? = null
+    private var savedNotificationVolume: Int? = null
 
     private val unmuteRunnable = Runnable {
         appContext?.let { restoreInternal(it) }
@@ -43,63 +52,67 @@ object SilentSpeechAudioGate {
     }
 
     /**
-     * Call immediately BEFORE calling SpeechRecognizer.startListening(...) to swallow
-     * the opening mic chime.
+     * Call immediately BEFORE calling SpeechRecognizer.startListening(...) so opening chimes
+     * and any in-session recognition ticks are silenced across the entire listening turn.
      */
     fun suppressMicStartBeep(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
             appContext = ctx
             muteEpoch += 1L
+            listeningSessionActive = true
             mainHandler.removeCallbacks(unmuteRunnable)
             mainHandler.removeCallbacks(watchdogRunnable)
             muteStreamsIfNeeded(ctx)
-            mainHandler.postDelayed(watchdogRunnable, HARD_WATCHDOG_TIMEOUT_MS)
+            mainHandler.postDelayed(watchdogRunnable, LISTENING_WATCHDOG_TIMEOUT_MS)
         }
     }
 
     /**
-     * Call from RecognitionListener.onReadyForSpeech(...) so the opening earcon finishes
-     * muted and normal media/voice audio restores smoothly.
+     * Keep streams silently gated while SpeechRecognizer is ready and listening; refreshes
+     * the listening watchdog without prematurely unmuting during the Google earcon window.
      */
     fun onRecognizerReady(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
             appContext = ctx
-            if (!muteActive) return
+            if (!muteActive || !listeningSessionActive) return
             mainHandler.removeCallbacks(unmuteRunnable)
-            mainHandler.postDelayed(unmuteRunnable, READY_UNMUTE_DELAY_MS)
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, LISTENING_WATCHDOG_TIMEOUT_MS)
         }
     }
 
     /**
-     * Call from RecognitionListener.onBeginningOfSpeech(...) to ensure streams unmute promptly
-     * once the user actually begins talking.
+     * Keep streams silently gated while the user is speaking so no tick/chime ever leaks
+     * into the listening experience.
      */
     fun onRecognizerSpeechStarted(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
             appContext = ctx
-            if (!muteActive) return
+            if (!muteActive || !listeningSessionActive) return
             mainHandler.removeCallbacks(unmuteRunnable)
-            mainHandler.postDelayed(unmuteRunnable, SPEECH_STARTED_UNMUTE_DELAY_MS)
+            mainHandler.removeCallbacks(watchdogRunnable)
+            mainHandler.postDelayed(watchdogRunnable, LISTENING_WATCHDOG_TIMEOUT_MS)
         }
     }
 
     /**
-     * Call right when SpeechRecognizer hits onEndOfSpeech(), onError(), stopListening(), or cancel()
-     * so the closing "tuk" chime is also silenced cleanly.
+     * Call when SpeechRecognizer hits onEndOfSpeech(), onError(), onResults(), stopListening(),
+     * or cancel() so closing "tuk" chimes are swallowed for 480ms before restoring audio cleanly.
      */
     fun suppressMicStopBeep(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
             appContext = ctx
             muteEpoch += 1L
+            listeningSessionActive = false
             mainHandler.removeCallbacks(unmuteRunnable)
             mainHandler.removeCallbacks(watchdogRunnable)
             muteStreamsIfNeeded(ctx)
             mainHandler.postDelayed(unmuteRunnable, STOP_BEEP_SUPPRESS_WINDOW_MS)
-            mainHandler.postDelayed(watchdogRunnable, HARD_WATCHDOG_TIMEOUT_MS)
+            mainHandler.postDelayed(watchdogRunnable, STOP_WATCHDOG_TIMEOUT_MS)
         }
     }
 
@@ -123,9 +136,13 @@ object SilentSpeechAudioGate {
         mainHandler.removeCallbacks(watchdogRunnable)
         synchronized(lock) {
             muteActive = false
+            listeningSessionActive = false
             didMuteMusic = false
             didMuteSystem = false
             didMuteNotification = false
+            savedMusicVolume = null
+            savedSystemVolume = null
+            savedNotificationVolume = null
             muteEpoch = 0L
         }
     }
@@ -135,20 +152,41 @@ object SilentSpeechAudioGate {
         muteActive = true
 
         if (!didMuteMusic && !isStreamAlreadyMuted(am, AudioManager.STREAM_MUSIC)) {
-            if (adjustMute(am, AudioManager.STREAM_MUSIC, mute = true)) {
+            val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+            if (muteStreamSafely(am, AudioManager.STREAM_MUSIC)) {
                 didMuteMusic = true
+                if (prevVol != null && prevVol > 0 && !isStreamAlreadyMuted(am, AudioManager.STREAM_MUSIC)) {
+                    if (setVolumeSafely(am, AudioManager.STREAM_MUSIC, 0)) {
+                        savedMusicVolume = prevVol
+                    }
+                }
             }
         }
         if (!didMuteSystem && !isStreamAlreadyMuted(am, AudioManager.STREAM_SYSTEM)) {
-            if (adjustMute(am, AudioManager.STREAM_SYSTEM, mute = true)) {
+            val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_SYSTEM) }.getOrNull()
+            if (muteStreamSafely(am, AudioManager.STREAM_SYSTEM)) {
                 didMuteSystem = true
+                if (prevVol != null && prevVol > 0 &&
+                    canSafelyTouchNotificationStream(context) &&
+                    !isStreamAlreadyMuted(am, AudioManager.STREAM_SYSTEM)
+                ) {
+                    if (setVolumeSafely(am, AudioManager.STREAM_SYSTEM, 0)) {
+                        savedSystemVolume = prevVol
+                    }
+                }
             }
         }
         if (!didMuteNotification && canSafelyTouchNotificationStream(context) &&
             !isStreamAlreadyMuted(am, AudioManager.STREAM_NOTIFICATION)
         ) {
-            if (adjustMute(am, AudioManager.STREAM_NOTIFICATION, mute = true)) {
+            val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrNull()
+            if (muteStreamSafely(am, AudioManager.STREAM_NOTIFICATION)) {
                 didMuteNotification = true
+                if (prevVol != null && prevVol > 0 && !isStreamAlreadyMuted(am, AudioManager.STREAM_NOTIFICATION)) {
+                    if (setVolumeSafely(am, AudioManager.STREAM_NOTIFICATION, 0)) {
+                        savedNotificationVolume = prevVol
+                    }
+                }
             }
         }
     }
@@ -160,18 +198,27 @@ object SilentSpeechAudioGate {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (am != null) {
                 if (didMuteMusic) {
-                    adjustMute(am, AudioManager.STREAM_MUSIC, mute = false)
+                    unmuteStreamSafely(am, AudioManager.STREAM_MUSIC)
+                    savedMusicVolume?.let { setVolumeSafely(am, AudioManager.STREAM_MUSIC, it) }
                 }
                 if (didMuteSystem) {
-                    adjustMute(am, AudioManager.STREAM_SYSTEM, mute = false)
+                    unmuteStreamSafely(am, AudioManager.STREAM_SYSTEM)
+                    if (canSafelyTouchNotificationStream(context)) {
+                        savedSystemVolume?.let { setVolumeSafely(am, AudioManager.STREAM_SYSTEM, it) }
+                    }
                 }
                 if (didMuteNotification && canSafelyTouchNotificationStream(context)) {
-                    adjustMute(am, AudioManager.STREAM_NOTIFICATION, mute = false)
+                    unmuteStreamSafely(am, AudioManager.STREAM_NOTIFICATION)
+                    savedNotificationVolume?.let { setVolumeSafely(am, AudioManager.STREAM_NOTIFICATION, it) }
                 }
             }
             didMuteMusic = false
             didMuteSystem = false
             didMuteNotification = false
+            savedMusicVolume = null
+            savedSystemVolume = null
+            savedNotificationVolume = null
+            listeningSessionActive = false
             muteActive = false
         }
     }
@@ -179,10 +226,21 @@ object SilentSpeechAudioGate {
     private fun isStreamAlreadyMuted(am: AudioManager, stream: Int): Boolean =
         runCatching { am.isStreamMute(stream) || am.getStreamVolume(stream) == 0 }.getOrDefault(true)
 
-    private fun adjustMute(am: AudioManager, stream: Int, mute: Boolean): Boolean =
+    private fun muteStreamSafely(am: AudioManager, stream: Int): Boolean =
         runCatching {
-            val direction = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-            am.adjustStreamVolume(stream, direction, 0)
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+            true
+        }.getOrDefault(false)
+
+    private fun unmuteStreamSafely(am: AudioManager, stream: Int): Boolean =
+        runCatching {
+            am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+            true
+        }.getOrDefault(false)
+
+    private fun setVolumeSafely(am: AudioManager, stream: Int, volume: Int): Boolean =
+        runCatching {
+            am.setStreamVolume(stream, volume, 0)
             true
         }.getOrDefault(false)
 

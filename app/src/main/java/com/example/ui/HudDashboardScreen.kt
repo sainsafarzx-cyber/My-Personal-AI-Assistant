@@ -198,7 +198,7 @@ fun HudDashboardScreen(
     val latestIsFgListening by rememberUpdatedState(isFgListening)
 
     val destroyFgRecognizer: () -> Unit = {
-        if (isFgListening) {
+        if (isFgListening || fgRecognizer != null) {
             SilentSpeechAudioGate.suppressMicStopBeep(context)
         }
         runCatching {
@@ -472,6 +472,8 @@ fun HudDashboardScreen(
                     initOk = true
                     recorder.startRecording()
                     val frame = ShortArray(800)
+                    var warmupFrames = 0
+                    var noiseFloorRms = 550.0
                     var consecutiveHotFrames = 0
                     while (isActive && latestContinuousActive) {
                         if (latestAlwaysReadyRunning ||
@@ -484,20 +486,27 @@ fun HudDashboardScreen(
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
+                            // Ignore mic open pop/click frames
+                            if (warmupFrames < 4) {
+                                warmupFrames++
+                                continue
+                            }
                             var sumSq = 0.0
                             for (i in 0 until read) {
                                 val s = frame[i].toDouble()
                                 sumSq += s * s
                             }
                             val rms = sqrt(sumSq / read)
-                            if (rms > 750.0) {
+                            val threshold = maxOf(1450.0, noiseFloorRms * 2.3)
+                            if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (consecutiveHotFrames >= 2) {
+                                if (consecutiveHotFrames >= 3) {
                                     speechDetected = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
+                                noiseFloorRms = (noiseFloorRms * 0.90) + (rms * 0.10)
                             }
                         } else {
                             delay(60L)

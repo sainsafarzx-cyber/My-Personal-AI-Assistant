@@ -192,15 +192,13 @@ fun LeonAppNavigation() {
         val useRail = maxWidth >= 700.dp
         val isHud = currentRoute == ROUTE_HUD
 
-        if (!isHud) {
-            Image(
-                painter = painterResource(id = R.drawable.img_ali_hud_bg_1795858311791),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.26f,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.img_ali_cosmic_bg_1796126095568),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = if (isHud) 0.44f else 0.34f,
+            modifier = Modifier.fillMaxSize()
+        )
 
         Box(
             modifier = Modifier
@@ -209,15 +207,15 @@ fun LeonAppNavigation() {
                     Brush.verticalGradient(
                         colors = if (isHud) {
                             listOf(
-                                DeepObsidian,
-                                Color(0xFF160E30),
-                                DeepObsidian
+                                DeepObsidian.copy(alpha = 0.58f),
+                                Color(0xFF100A24).copy(alpha = 0.38f),
+                                DeepObsidian.copy(alpha = 0.72f)
                             )
                         } else {
                             listOf(
-                                DeepObsidian.copy(alpha = 0.76f),
                                 DeepObsidian.copy(alpha = 0.72f),
-                                DeepObsidian.copy(alpha = 0.90f)
+                                DeepObsidian.copy(alpha = 0.64f),
+                                DeepObsidian.copy(alpha = 0.86f)
                             )
                         }
                     )
