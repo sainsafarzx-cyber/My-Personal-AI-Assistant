@@ -769,7 +769,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 locked && lockScreenModeEnabled && alwaysReadyMode ->
                     append("Lock-Screen Active • Voice Calls, Music & Alerts Ready")
                 alwaysReadyMode && lockScreenModeEnabled ->
-                    append("24/7 Lock-Ready (${currentLanguage.label}) • Say \"Hey Ali\"")
+                    append("Lock-Ready (${currentLanguage.label}) • Say \"Hey Ali\"")
                 alwaysReadyMode ->
                     append("Listening for \"Hey Ali\" (${currentLanguage.label})")
                 else ->
@@ -786,7 +786,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_leon_notification)
-            .setContentTitle("अली • ALI AI Always-Ready")
+            .setContentTitle("ALI AI Always-Ready")
             .setContentText(subtitle)
             .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
             .setOngoing(true)
@@ -1686,11 +1686,12 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         lastSpokenRawText = cleanedText
         lastSpokenWasPhoneticFallback = forceEnglishPhonetic
 
-        val chosenLocale = if (forceEnglishPhonetic) {
-            LeonSpeaker.selectAvailableLocale(engine, AssistantLanguage.ENGLISH)
+        val selection = if (forceEnglishPhonetic) {
+            LeonSpeaker.selectAvailableLocaleWithProfile(engine, AssistantLanguage.ENGLISH)
         } else {
-            LeonSpeaker.selectAvailableLocale(engine, language)
+            LeonSpeaker.selectAvailableLocaleWithProfile(engine, language)
         }
+        val chosenLocale = selection.locale
         val spokenText = if ((forceEnglishPhonetic || !chosenLocale.language.equals("hi", ignoreCase = true)) &&
             LeonSpeaker.containsDevanagari(cleanedText)
         ) {
@@ -1703,7 +1704,11 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         mainHandler.removeCallbacks(ttsWatchdogRunnable)
         mainHandler.postDelayed(ttsWatchdogRunnable, dynamicWatchdogMs)
 
-        engine.setSpeechRate(speechSpeed)
+        val basePitch = LeonRuntimePrefs.getVoicePitch(applicationContext)
+        val effectivePitch = LeonSpeaker.resolveEffectivePitch(basePitch, selection.confirmedFemaleVoice)
+        val effectiveRate = LeonSpeaker.resolveEffectiveSpeechRate(speechSpeed)
+        runCatching { engine.setPitch(effectivePitch) }
+        runCatching { engine.setSpeechRate(effectiveRate) }
         val speakStatus = runCatching {
             engine.speak(
                 spokenText,

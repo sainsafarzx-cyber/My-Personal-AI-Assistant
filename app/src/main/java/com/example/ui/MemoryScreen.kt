@@ -119,6 +119,7 @@ fun MemoryScreen(
     val memories = (memoriesState as? UiState.Success)?.data ?: emptyList()
 
     var speedSlider by remember(prefs.voiceSpeed) { mutableFloatStateOf(prefs.voiceSpeed.toFloat()) }
+    var pitchSlider by remember { mutableFloatStateOf(viewModel.getVoicePitch()) }
     var ownerNameInput by remember(prefs.ownerName) { mutableStateOf(prefs.ownerName) }
     var taglineInput by remember(prefs.creatorTagline) { mutableStateOf(prefs.creatorTagline) }
     var showAddMemory by remember { mutableStateOf(false) }
@@ -322,6 +323,37 @@ fun MemoryScreen(
                             valueRange = 0.7f..1.5f,
                             colors = SliderDefaults.colors(thumbColor = ArcCyan, activeTrackColor = ArcCyan)
                         )
+                    }
+
+                    Column {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Sweet Girl Voice Pitch (मीठी सुरीली आवाज़)", style = MaterialTheme.typography.bodyMedium)
+                            Text("${String.format(Locale.getDefault(), "%.2f", pitchSlider)}x", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
+                        }
+                        Slider(
+                            value = pitchSlider,
+                            onValueChange = { pitchSlider = it },
+                            onValueChangeFinished = { viewModel.updateVoicePitch(pitchSlider) },
+                            valueRange = 1.00f..1.35f,
+                            colors = SliderDefaults.colors(thumbColor = NeuralViolet, activeTrackColor = NeuralViolet),
+                            modifier = Modifier.testTag("sweet_voice_pitch_slider")
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.testSweetGirlVoice() },
+                            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("test_sweet_voice_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Test Sweet Fresh Girl Voice",
+                                tint = ArcCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Test Sweet Girl Voice (आवाज़ सुनें)", color = ArcCyan)
+                        }
                     }
 
                     Row(

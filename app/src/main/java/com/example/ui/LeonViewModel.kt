@@ -189,7 +189,7 @@ class LeonViewModel(
     private val _offlineVisionAnalysis = MutableStateFlow(OfflineVisionAnalysis())
     val offlineVisionAnalysis: StateFlow<OfflineVisionAnalysis> = _offlineVisionAnalysis.asStateFlow()
 
-    val offlineVisionAnalyzer by lazy { OfflineCameraVisionAnalyzer() }
+    val offlineVisionAnalyzer by lazy { OfflineCameraVisionAnalyzer(appContext) }
 
     private val _sixthSenseReport = MutableStateFlow<String?>(null)
     val sixthSenseReport: StateFlow<String?> = _sixthSenseReport.asStateFlow()
@@ -1271,6 +1271,20 @@ class LeonViewModel(
         viewModelScope.launch {
             repository.updatePreferences(voiceSpeed = speed.toDouble())
         }
+    }
+
+    fun getVoicePitch(): Float = LeonRuntimePrefs.getVoicePitch(appContext)
+
+    fun updateVoicePitch(pitch: Float) {
+        LeonRuntimePrefs.setVoicePitch(appContext, pitch)
+    }
+
+    fun testSweetGirlVoice() {
+        speakOutLoud(
+            "नमस्ते बॉस! मैं अली बोल रही हूँ, मेरी आवाज़ अब बिल्कुल मीठी, सुरीली और फ्रेश है!",
+            AssistantLanguage.HINDI,
+            currentVoiceSpeed()
+        )
     }
 
     fun clearConversation() {

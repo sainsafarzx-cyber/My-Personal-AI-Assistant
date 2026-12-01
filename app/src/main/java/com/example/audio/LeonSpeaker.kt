@@ -10,7 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
+import com.example.core.LeonRuntimePrefs
 import com.example.data.AssistantLanguage
 import com.example.media.LeonMusicEngine
 import com.example.service.VoiceOrbState
@@ -44,6 +46,21 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         val queueMode: Int
     )
 
+    internal data class VoiceDescriptor(
+        val name: String,
+        val locale: Locale,
+        val isNetworkRequired: Boolean,
+        val quality: Int = Voice.QUALITY_NORMAL,
+        val latency: Int = Voice.LATENCY_NORMAL,
+        val features: Set<String> = emptySet()
+    )
+
+    internal data class VoiceSelectionResult(
+        val locale: Locale,
+        val confirmedFemaleVoice: Boolean,
+        val voiceName: String = ""
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -53,6 +70,9 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
 
     private val _activeLocaleTag = MutableStateFlow("initializing")
     val activeLocaleTag: StateFlow<String> = _activeLocaleTag.asStateFlow()
+
+    private val _activeVoiceName = MutableStateFlow("")
+    val activeVoiceName: StateFlow<String> = _activeVoiceName.asStateFlow()
 
     private var appContext: Context? = null
     private var tts: TextToSpeech? = null
@@ -224,12 +244,14 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         lastAttemptedSpeed = speed
         lastAttemptedWasPhoneticFallback = forceEnglishPhonetic
 
-        val chosenLocale = if (forceEnglishPhonetic) {
-            selectAvailableLocale(engine, AssistantLanguage.ENGLISH)
+        val selection = if (forceEnglishPhonetic) {
+            selectAvailableLocaleWithProfile(engine, AssistantLanguage.ENGLISH)
         } else {
-            selectAvailableLocale(engine, language)
+            selectAvailableLocaleWithProfile(engine, language)
         }
+        val chosenLocale = selection.locale
         _activeLocaleTag.value = chosenLocale.toLanguageTag()
+        _activeVoiceName.value = selection.voiceName
 
         val spokenText = if ((forceEnglishPhonetic || !chosenLocale.language.equals("hi", ignoreCase = true)) &&
             containsDevanagari(cleanedText)
@@ -249,7 +271,13 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         mainHandler.removeCallbacks(watchdogRunnable)
         mainHandler.postDelayed(watchdogRunnable, boundedWatchdogMs)
 
-        engine.setSpeechRate(speed.coerceIn(0.6f, 2.0f))
+        val basePitch = appContext?.let { LeonRuntimePrefs.getVoicePitch(it) }
+            ?: LeonRuntimePrefs.DEFAULT_SWEET_VOICE_PITCH
+        val effectivePitch = resolveEffectivePitch(basePitch, selection.confirmedFemaleVoice)
+        val effectiveRate = resolveEffectiveSpeechRate(speed)
+        runCatching { engine.setPitch(effectivePitch) }
+        runCatching { engine.setSpeechRate(effectiveRate) }
+
         val params = buildSpeakParams()
         val utteranceId = "leon_fg_${System.currentTimeMillis()}"
         val res = runCatching {
@@ -334,7 +362,13 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         }
     }
 
-    internal fun selectAvailableLocale(engine: TextToSpeech, preferred: AssistantLanguage): Locale {
+    internal fun selectAvailableLocale(engine: TextToSpeech, preferred: AssistantLanguage): Locale =
+        selectAvailableLocaleWithProfile(engine, preferred).locale
+
+    internal fun selectAvailableLocaleWithProfile(
+        engine: TextToSpeech,
+        preferred: AssistantLanguage
+    ): VoiceSelectionResult {
         val candidates = when (preferred) {
             AssistantLanguage.ENGLISH -> listOf(
                 Locale.forLanguageTag("en-IN"),
@@ -355,31 +389,170 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         for (candidate in candidates) {
             val avail = runCatching { engine.isLanguageAvailable(candidate) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
             if (avail >= TextToSpeech.LANG_AVAILABLE) {
-                // Prefer offline voice for that locale if present so speech plays without waiting for network
-                val offlineVoice = voices.firstOrNull { voice ->
-                    !voice.isNetworkConnectionRequired &&
+                val rankedVoices = voices
+                    .filter { voice ->
                         voice.locale.language.equals(candidate.language, ignoreCase = true)
-                }
-                if (offlineVoice != null) {
-                    val vRes = runCatching { engine.setVoice(offlineVoice) }.getOrDefault(TextToSpeech.ERROR)
+                    }
+                    .sortedByDescending { voice ->
+                        scoreFemaleVoice(
+                            VoiceDescriptor(
+                                name = voice.name.orEmpty(),
+                                locale = voice.locale,
+                                isNetworkRequired = voice.isNetworkConnectionRequired,
+                                quality = voice.quality,
+                                latency = voice.latency,
+                                features = voice.features.orEmpty()
+                            ),
+                            candidate
+                        )
+                    }
+
+                for (voice in rankedVoices) {
+                    val vRes = runCatching { engine.setVoice(voice) }.getOrDefault(TextToSpeech.ERROR)
                     if (vRes == TextToSpeech.SUCCESS) {
-                        return offlineVoice.locale
+                        val vName = voice.name.orEmpty()
+                        val confirmedFemale = isConfirmedFemaleVoice(vName, voice.features.orEmpty())
+                        return VoiceSelectionResult(
+                            locale = voice.locale,
+                            confirmedFemaleVoice = confirmedFemale,
+                            voiceName = vName
+                        )
                     }
                 }
                 val setRes = runCatching { engine.setLanguage(candidate) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                 if (setRes >= TextToSpeech.LANG_AVAILABLE) {
-                    return candidate
+                    return VoiceSelectionResult(locale = candidate, confirmedFemaleVoice = false)
                 }
             }
         }
         val def = Locale.getDefault()
         runCatching { engine.setLanguage(def) }
-        return def
+        return VoiceSelectionResult(locale = def, confirmedFemaleVoice = false)
     }
+
+    internal fun selectBestFemaleVoiceDescriptor(
+        descriptors: List<VoiceDescriptor>,
+        candidateLocale: Locale
+    ): VoiceDescriptor? = descriptors
+        .filter { it.locale.language.equals(candidateLocale.language, ignoreCase = true) }
+        .maxByOrNull { scoreFemaleVoice(it, candidateLocale) }
+
+    internal fun isConfirmedFemaleVoice(name: String, features: Set<String>): Boolean {
+        val lowerName = name.lowercase(Locale.US)
+        val lowerFeatures = features.joinToString(" ").lowercase(Locale.US)
+        if (isMaleVoice(name, features)) return false
+        return KNOWN_FEMALE_VOICE_TOKENS.any { lowerName.contains(it) } ||
+            lowerName.contains("female") ||
+            lowerName.contains("woman") ||
+            lowerName.contains("girl") ||
+            lowerFeatures.contains("female")
+    }
+
+    internal fun isMaleVoice(name: String, features: Set<String>): Boolean {
+        val lowerName = name.lowercase(Locale.US)
+        val lowerFeatures = features.joinToString(" ").lowercase(Locale.US)
+        return KNOWN_MALE_VOICE_TOKENS.any { lowerName.contains(it) } ||
+            Regex("(^|[^a-z])(male|man|boy)([^a-z]|$)").containsMatchIn(lowerName) ||
+            Regex("(^|[^a-z])(male|man|boy)([^a-z]|$)").containsMatchIn(lowerFeatures)
+    }
+
+    internal fun scoreFemaleVoice(descriptor: VoiceDescriptor, candidateLocale: Locale): Int {
+        var score = 0
+        val lowerName = descriptor.name.lowercase(Locale.US)
+        when {
+            isMaleVoice(descriptor.name, descriptor.features) -> score -= 250
+            isConfirmedFemaleVoice(descriptor.name, descriptor.features) -> score += 140
+            // Neutral/unlabelled voice sits above explicitly male voices
+            else -> score += 10
+        }
+        // Prefer sweeter, natural bright female Google TTS voices slightly higher for freshness
+        if (lowerName.contains("hi-in-x-hia") || lowerName.contains("hi-in-x-hic") ||
+            lowerName.contains("en-in-x-ena") || lowerName.contains("en-in-x-enc")
+        ) {
+            score += 25
+        }
+        if (descriptor.locale.country.equals(candidateLocale.country, ignoreCase = true) &&
+            candidateLocale.country.isNotBlank()
+        ) {
+            score += 30
+        }
+        if (!descriptor.isNetworkRequired) {
+            score += 25
+        }
+        score += when {
+            descriptor.quality >= Voice.QUALITY_VERY_HIGH -> 45
+            descriptor.quality >= Voice.QUALITY_HIGH -> 35
+            descriptor.quality >= Voice.QUALITY_NORMAL -> 15
+            else -> 0
+        }
+        if (descriptor.latency <= Voice.LATENCY_NORMAL) {
+            score += 10
+        }
+        return score
+    }
+
+    internal fun resolveEffectivePitch(basePitch: Float, confirmedFemaleVoice: Boolean): Float {
+        val clamped = basePitch.coerceIn(0.85f, 1.40f)
+        return if (confirmedFemaleVoice) {
+            clamped
+        } else {
+            // Add gentle brightness when device TTS uses an unlabelled/legacy fallback voice
+            (clamped + 0.06f).coerceIn(0.95f, 1.40f)
+        }
+    }
+
+    internal fun resolveEffectiveSpeechRate(userSpeed: Float): Float {
+        // Subtle 1.04x lift gives a crisp, fresh, lively cadence without rushing words
+        return (userSpeed * 1.04f).coerceIn(0.65f, 2.0f)
+    }
+
+    private val KNOWN_FEMALE_VOICE_TOKENS = listOf(
+        "hi-in-x-hia",
+        "hi-in-x-hic",
+        "hi-in-f",
+        "en-in-x-ena",
+        "en-in-x-enc",
+        "en-us-x-sfg",
+        "en-us-x-tpf",
+        "en-us-x-iob",
+        "en-us-x-iog",
+        "en-gb-x-gba",
+        "en-gb-x-gbc",
+        "en-gb-x-gbg",
+        "#female",
+        "lekha",
+        "kalpana",
+        "heera",
+        "veena",
+        "samantha",
+        "karen",
+        "swara",
+        "neerja"
+    )
+
+    private val KNOWN_MALE_VOICE_TOKENS = listOf(
+        "hi-in-x-hid",
+        "hi-in-x-hie",
+        "en-in-x-end",
+        "en-in-x-ene",
+        "en-us-x-iom",
+        "en-us-x-iol",
+        "en-us-x-tpd",
+        "en-gb-x-gbd",
+        "en-gb-x-rjs",
+        "#male",
+        "rishi",
+        "daniel",
+        "arthur",
+        "madhur",
+        "prabhat"
+    )
 
     internal fun cleanForSpeech(raw: String): String {
         return raw
-            .replace(Regex("[*_`#~•|]"), " ")
+            .replace("—", ", ")
+            .replace("•", ", ")
+            .replace(Regex("[*_`#~|]"), " ")
             .replace("×", " ")
             .replace("।", ". ")
             .replace(Regex("\\s+"), " ")

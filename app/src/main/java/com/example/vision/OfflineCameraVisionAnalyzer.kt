@@ -1,5 +1,6 @@
 package com.example.vision
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.annotation.OptIn
@@ -17,6 +18,7 @@ import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
@@ -26,9 +28,12 @@ private const val TAG = "OfflineVisionAnalyzer"
  * Fully bundled on-device ML Kit analyzer (Image Labeling + Object Detection +
  * Hindi/English OCR + Barcode/QR Scanning). Zero internet or cloud download needed.
  */
-class OfflineCameraVisionAnalyzer {
+class OfflineCameraVisionAnalyzer(
+    private val context: Context? = null
+) {
 
     private val labeler by lazy {
+        context?.let { ensureMlKitAccelerationStorageReady(it) }
         ImageLabeling.getClient(
             ImageLabelerOptions.Builder()
                 .setConfidenceThreshold(0.55f)
@@ -37,6 +42,7 @@ class OfflineCameraVisionAnalyzer {
     }
 
     private val streamObjectDetector by lazy {
+        context?.let { ensureMlKitAccelerationStorageReady(it) }
         ObjectDetection.getClient(
             ObjectDetectorOptions.Builder()
                 .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
@@ -47,6 +53,7 @@ class OfflineCameraVisionAnalyzer {
     }
 
     private val stillObjectDetector by lazy {
+        context?.let { ensureMlKitAccelerationStorageReady(it) }
         ObjectDetection.getClient(
             ObjectDetectorOptions.Builder()
                 .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
@@ -57,12 +64,14 @@ class OfflineCameraVisionAnalyzer {
     }
 
     private val textRecognizer by lazy {
+        context?.let { ensureMlKitAccelerationStorageReady(it) }
         TextRecognition.getClient(
             DevanagariTextRecognizerOptions.Builder().build()
         )
     }
 
     private val barcodeScanner by lazy {
+        context?.let { ensureMlKitAccelerationStorageReady(it) }
         BarcodeScanning.getClient()
     }
 
@@ -200,5 +209,26 @@ class OfflineCameraVisionAnalyzer {
         runCatching { stillObjectDetector.close() }
         runCatching { textRecognizer.close() }
         runCatching { barcodeScanner.close() }
+    }
+
+    companion object {
+        private const val MLKIT_ACCEL_DIR = "com.google.mlkit.acceleration"
+        private const val MLKIT_ACCEL_ANALYTICS_FILE =
+            "com.google.perception.acceleration_analytics_storage_v2."
+
+        fun ensureMlKitAccelerationStorageReady(context: Context) {
+            runCatching {
+                val accelDir = File(context.applicationContext.filesDir, MLKIT_ACCEL_DIR)
+                if (!accelDir.exists()) {
+                    accelDir.mkdirs()
+                }
+                val storageFile = File(accelDir, MLKIT_ACCEL_ANALYTICS_FILE)
+                if (!storageFile.exists()) {
+                    storageFile.createNewFile()
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Unable to pre-initialize ML Kit acceleration storage", err)
+            }
+        }
     }
 }

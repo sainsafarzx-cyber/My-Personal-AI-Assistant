@@ -71,10 +71,25 @@ class ExampleRobolectricTest {
     @Test
     fun `main activity launches and renders hud and navigation tabs`() {
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("ALI AI").assertIsDisplayed()
+        composeRule.onNodeWithText("अली • ALI AI").assertDoesNotExist()
         composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
         composeRule.onNodeWithTag("command_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("hud_always_ready_toggle").assertIsDisplayed()
-        composeRule.onNodeWithTag("emergency_stop_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_always_ready_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("emergency_stop_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("welcome_start_button").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_drawer_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
+        composeRule.onNodeWithTag("welcome_start_button").assertDoesNotExist()
 
         composeRule.onNodeWithTag("nav_control").performClick()
         composeRule.waitForIdle()
@@ -1478,6 +1493,94 @@ class ExampleRobolectricTest {
         )
         assertNotNull(userFine)
         assertTrue(userFine!!.replyText.contains("अच्छा लगा"))
+    }
+
+    @Test
+    fun `sweet fresh girl voice prefers female hindi and english voices and tunes pitch`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val hiIn = java.util.Locale.forLanguageTag("hi-IN")
+        val enIn = java.util.Locale.forLanguageTag("en-IN")
+
+        val hiMaleFirst = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "hi-in-x-hid-local",
+            locale = hiIn,
+            isNetworkRequired = false,
+            quality = android.speech.tts.Voice.QUALITY_VERY_HIGH
+        )
+        val hiFemaleSecond = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "hi-in-x-hia-local",
+            locale = hiIn,
+            isNetworkRequired = false,
+            quality = android.speech.tts.Voice.QUALITY_HIGH
+        )
+        val chosenHindi = com.example.audio.LeonSpeaker.selectBestFemaleVoiceDescriptor(
+            listOf(hiMaleFirst, hiFemaleSecond),
+            hiIn
+        )
+        assertEquals("hi-in-x-hia-local", chosenHindi?.name)
+        assertTrue(
+            com.example.audio.LeonSpeaker.isConfirmedFemaleVoice(
+                chosenHindi!!.name,
+                chosenHindi.features
+            )
+        )
+
+        val enMale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "en-in-x-end-local",
+            locale = enIn,
+            isNetworkRequired = false,
+            quality = android.speech.tts.Voice.QUALITY_VERY_HIGH
+        )
+        val enFemale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "en-in-x-ena-local",
+            locale = enIn,
+            isNetworkRequired = false,
+            quality = android.speech.tts.Voice.QUALITY_HIGH
+        )
+        val chosenEn = com.example.audio.LeonSpeaker.selectBestFemaleVoiceDescriptor(
+            listOf(enMale, enFemale),
+            enIn
+        )
+        assertEquals("en-in-x-ena-local", chosenEn?.name)
+
+        // Default pitch is sweet & bright, boosted subtly if engine uses an unlabelled fallback voice
+        val defaultPitch = com.example.core.LeonRuntimePrefs.getVoicePitch(context)
+        assertEquals(1.14f, defaultPitch, 0.01f)
+        assertEquals(
+            1.14f,
+            com.example.audio.LeonSpeaker.resolveEffectivePitch(defaultPitch, confirmedFemaleVoice = true),
+            0.01f
+        )
+        assertEquals(
+            1.20f,
+            com.example.audio.LeonSpeaker.resolveEffectivePitch(defaultPitch, confirmedFemaleVoice = false),
+            0.01f
+        )
+        assertEquals(
+            1.04f,
+            com.example.audio.LeonSpeaker.resolveEffectiveSpeechRate(1.0f),
+            0.01f
+        )
+    }
+
+    @Test
+    fun `mlkit acceleration storage pre-init creates directory and analytics file idempotently`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val accelDir = java.io.File(context.filesDir, "com.google.mlkit.acceleration")
+        val storageFile = java.io.File(
+            accelDir,
+            "com.google.perception.acceleration_analytics_storage_v2."
+        )
+        accelDir.deleteRecursively()
+
+        com.example.vision.OfflineCameraVisionAnalyzer.ensureMlKitAccelerationStorageReady(context)
+        assertTrue(accelDir.isDirectory)
+        assertTrue(storageFile.exists())
+
+        // Calling again must preserve existing file contents without overwriting
+        storageFile.writeBytes(byteArrayOf(0x08, 0x01))
+        com.example.vision.OfflineCameraVisionAnalyzer.ensureMlKitAccelerationStorageReady(context)
+        assertEquals(2, storageFile.readBytes().size)
     }
 }
 

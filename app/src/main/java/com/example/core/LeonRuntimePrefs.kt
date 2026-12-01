@@ -20,6 +20,9 @@ object LeonRuntimePrefs {
     private const val KEY_LOCK_SCREEN_MODE = "lock_screen_mode"
     private const val KEY_LANGUAGE_CODE = "language_code"
     private const val KEY_VOICE_SPEED = "voice_speed"
+    private const val KEY_VOICE_PITCH = "voice_pitch"
+
+    const val DEFAULT_SWEET_VOICE_PITCH = 1.14f
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -65,6 +68,13 @@ object LeonRuntimePrefs {
 
     fun setVoiceSpeed(context: Context, speed: Float) {
         prefs(context).edit().putFloat(KEY_VOICE_SPEED, speed.coerceIn(0.5f, 2.0f)).apply()
+    }
+
+    fun getVoicePitch(context: Context): Float =
+        prefs(context).getFloat(KEY_VOICE_PITCH, DEFAULT_SWEET_VOICE_PITCH).coerceIn(0.85f, 1.40f)
+
+    fun setVoicePitch(context: Context, pitch: Float) {
+        prefs(context).edit().putFloat(KEY_VOICE_PITCH, pitch.coerceIn(0.85f, 1.40f)).apply()
     }
 
     fun hasMicPermission(context: Context): Boolean =

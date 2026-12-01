@@ -8,15 +8,24 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.core.configureAppCheck
 import com.example.service.BrightnessBridge
 import com.example.social.SocialAutoPosterBridge
 import com.example.ui.LeonAppNavigation
 import com.example.ui.theme.LeonAiTheme
+import com.example.vision.OfflineCameraVisionAnalyzer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Pre-create ML Kit native acceleration analytics store to avoid ENOENT on first launch.
+        lifecycleScope.launch(Dispatchers.IO) {
+            OfflineCameraVisionAnalyzer.ensureMlKitAccelerationStorageReady(applicationContext)
+        }
 
         // Configure Firebase App Check with launch intent before any UI or AI Logic calls.
         configureAppCheck(this, intent)
