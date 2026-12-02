@@ -27,6 +27,102 @@ object LocalCommandRouter {
 
     private val compoundSplitter = Regex("\\s+(?:aur|and|और)\\s+", RegexOption.IGNORE_CASE)
 
+    private val unclearFillerTokens = setOf(
+        "अं", "हूँ", "हूं", "hmm", "hm", "um", "umm", "uh", "uhh", "ah", "ahh", "err",
+        "...", "..", ".", "?", "।", ",", "-", "!", "k", "ok?", "huh"
+    )
+
+    private val validSingleWordTokens = setOf(
+        "hi", "hey", "hello", "bye", "goodbye", "namaste", "salam", "help", "test", "sos",
+        "time", "date", "news", "music", "stop", "ali", "leon",
+        "हेलो", "हाय", "नमस्ते", "सलाम", "बाय", "अलविदा", "सुनो", "बोलो", "सुनाओ",
+        "अली", "लियोन", "टेस्ट", "मदद", "हेल्प", "गाना", "म्यूजिक", "म्यूज़िक",
+        "समाचार", "खबरें", "न्यूज़", "नेट", "रुको", "स्टॉप", "चुप"
+    )
+
+    fun isUnclearOrFragmentPrompt(rawPrompt: String): Boolean {
+        val clean = rawPrompt.trim()
+        if (clean.isEmpty()) return true
+        val lower = clean.lowercase(Locale.ROOT).trim()
+        if (lower in unclearFillerTokens) return true
+        val stripped = lower.replace(Regex("[^\\p{L}\\p{N}]"), "")
+        if (stripped.isEmpty()) return true
+        if (stripped.length == 1 && !stripped[0].isDigit()) return true
+        val words = lower.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size == 1 && words[0] !in validSingleWordTokens && stripped.length <= 2) {
+            return true
+        }
+        return false
+    }
+
+    fun buildClarificationResult(
+        language: AssistantLanguage,
+        ownerName: String = ""
+    ): AliBrainResult {
+        val reply = if (language == AssistantLanguage.ENGLISH) {
+            val prefix = if (ownerName.isNotBlank()) "$ownerName, " else ""
+            "${prefix}I didn't catch your question clearly. Could you please repeat or clarify what you want to ask?"
+        } else {
+            val boss = if (ownerName.isNotBlank()) "$ownerName जी" else "बॉस"
+            "माफ़ कीजिए $boss, आपकी बात पूरी तरह साफ़ समझ नहीं आई — कृपया अपना सवाल थोड़ा स्पष्ट करके दोबारा पूछिए।"
+        }
+        return AliBrainResult(
+            replyText = reply,
+            spokenLanguage = language,
+            actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+            suggestions = emptyList()
+        )
+    }
+
+    internal fun isExplanatoryOrOpenQuestion(lower: String): Boolean {
+        val hindiQuestion = lower.contains("क्या है") ||
+            lower.contains("क्या हैं") ||
+            lower.contains("क्या होता") ||
+            lower.contains("क्या होती") ||
+            lower.contains("क्या होते") ||
+            lower.contains("किसे कहते") ||
+            lower.contains("कैसे काम") ||
+            lower.contains("कैसे बन") ||
+            lower.contains("कैसे होता") ||
+            lower.contains("कैसे होती") ||
+            lower.contains("क्यों होता") ||
+            lower.contains("क्यों होती") ||
+            lower.contains("क्यों हो") ||
+            lower.contains("क्यों खराब") ||
+            lower.contains("क्यों जल्दी") ||
+            lower.contains("किसने बनाया") ||
+            lower.contains("किसने बनवाया") ||
+            lower.contains("किसने खोजा") ||
+            lower.contains("किसने शुरू") ||
+            lower.contains("किसका आविष्कार") ||
+            lower.contains("आविष्कार किसने") ||
+            lower.contains("किसने लिखा") ||
+            lower.contains("किसने गाया") ||
+            lower.contains("कब बना") ||
+            lower.contains("कहाँ पाया") ||
+            lower.contains("कहाँ स्थित") ||
+            lower.contains("का मतलब") ||
+            lower.contains("का अर्थ") ||
+            lower.contains("के बारे में") ||
+            lower.contains("के फायदे") ||
+            lower.contains("के नुकसान") ||
+            lower.contains("कैसे बचा") ||
+            lower.contains("कैसे सुधार") ||
+            lower.contains("इतिहास") ||
+            lower.contains("परिभाषा") ||
+            lower.contains("फर्क क्या") ||
+            lower.contains("अंतर क्या") ||
+            lower.contains("उदाहरण") ||
+            lower.contains("सच है या")
+        if (hindiQuestion) return true
+
+        val englishQuestion = Regex(
+            pattern = "\\b(?:what\\s+is\\s+a|what\\s+is\\s+an|what\\s+is\\s+the\\s+meaning|what\\s+are|what\\s+does|what\\s+do\\s+you\\s+call|how\\s+does|how\\s+do|how\\s+to\\s+improve|how\\s+to\\s+save|how\\s+to\\s+fix|why\\s+does|why\\s+do|why\\s+is|who\\s+invented|who\\s+discovered|who\\s+built|who\\s+wrote|who\\s+sang|history\\s+of|define|definition\\s+of|explain|difference\\s+between|meaning\\s+of|fact\\s+about|facts\\s+on|story\\s+behind|story\\s+of)\\b",
+            option = RegexOption.IGNORE_CASE
+        ).containsMatchIn(lower)
+        return englishQuestion
+    }
+
     fun tryFastPath(
         rawPrompt: String,
         defaultLanguage: AssistantLanguage,
@@ -40,10 +136,11 @@ object LocalCommandRouter {
         val clean = rawPrompt.trim()
         if (clean.isEmpty()) return null
         val lower = clean.lowercase(Locale.ROOT).trimEnd('.', '!', '?', '।')
+        val detectedLang = AssistantLanguage.detectFromInput(clean, defaultLanguage)
 
         // Priority: Owner/Creator Identity & One-Tell Forever Memory should be evaluated
         // on the full prompt BEFORE compound splitting so "मेरा नाम X है और कोई ऐप डाउनलोड करे..." stays intact!
-        routeForeverIdentityAndMemory(clean, lower, ownerName, memories)?.let { return it }
+        routeForeverIdentityAndMemory(clean, lower, ownerName, memories, detectedLang)?.let { return it }
 
         // Priority: Social Auto-Poster supports multi-app phrases containing "और/and" (e.g. "इंस्टाग्राम और व्हाट्सएप पर स्टोरी डालो")
         routeSocialMediaClause(clean, lower, isDeviceLocked, ownerName)?.let { return it }
@@ -61,7 +158,7 @@ object LocalCommandRouter {
                     routeSingleClause(
                         clean = part,
                         lower = part.lowercase(Locale.ROOT),
-                        lang = defaultLanguage,
+                        lang = detectedLang,
                         telemetry = telemetry,
                         notifications = notifications,
                         tasks = tasks,
@@ -75,7 +172,7 @@ object LocalCommandRouter {
                     val combinedReply = subResults.joinToString(" ") { it.replyText }
                     return AliBrainResult(
                         replyText = combinedReply,
-                        spokenLanguage = defaultLanguage,
+                        spokenLanguage = detectedLang,
                         actions = combinedActions,
                         suggestions = listOf("गाना बजाओ", "Flashlight off करो", "Wi-Fi खोलो")
                     )
@@ -83,7 +180,7 @@ object LocalCommandRouter {
             }
         }
 
-        return routeSingleClause(clean, lower, defaultLanguage, telemetry, notifications, tasks, isDeviceLocked, ownerName)
+        return routeSingleClause(clean, lower, detectedLang, telemetry, notifications, tasks, isDeviceLocked, ownerName)
     }
 
     fun tryFallback(
@@ -109,6 +206,9 @@ object LocalCommandRouter {
 
         val clean = rawPrompt.trim()
         val lower = clean.lowercase(Locale.ROOT)
+        val detectedLang = AssistantLanguage.detectFromInput(clean, defaultLanguage)
+        val isExplanatory = isExplanatoryOrOpenQuestion(lower)
+        val wordCount = lower.split(Regex("\\s+")).count { it.isNotBlank() }
 
         // Check if prompt matches a saved permanent memory topic offline!
         if (memories.isNotEmpty() && (lower.contains("क्या") || lower.contains("what") || lower.contains("कौन") || lower.contains("कहाँ") || lower.contains("बता"))) {
@@ -121,7 +221,7 @@ object LocalCommandRouter {
                 val bossPrefix = if (ownerName.isNotBlank()) "जी $ownerName बॉस" else "जी बॉस"
                 return AliBrainResult(
                     replyText = "$bossPrefix, आपकी सेव की गई परमानेंट मेमोरी के अनुसार — ${matched.memoryKey}: ${matched.memoryValue}",
-                    spokenLanguage = defaultLanguage,
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("मेरी यादें बताओ", "मेरा नाम क्या है")
                 )
@@ -134,8 +234,12 @@ object LocalCommandRouter {
             val query = clean.replace(Regex("(?i)youtube|यूट्यूब|search|play|on|पर|चलाओ|सर्च|करो|in"), "").trim()
                 .ifBlank { clean }
             return AliBrainResult(
-                replyText = "जी बॉस, YouTube पर \"$query\" खोल रहा हूँ।",
-                spokenLanguage = defaultLanguage,
+                replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                    "Searching \"$query\" on YouTube."
+                } else {
+                    "जी बॉस, YouTube पर \"$query\" खोल रहा हूँ।"
+                },
+                spokenLanguage = detectedLang,
                 actions = listOf(DeviceAction(ActionType.YOUTUBE_SEARCH, target = query)),
                 suggestions = listOf("गाना बजाओ", "Volume बढ़ाओ", "बैटरी बताओ")
             )
@@ -145,30 +249,69 @@ object LocalCommandRouter {
             val query = clean.replace(Regex("(?i)^search\\s+|google\\s+पर|गूगल\\s+पर|search|सर्च|करो"), "").trim()
                 .ifBlank { clean }
             return AliBrainResult(
-                replyText = "जी बॉस, Google पर \"$query\" खोज रहा हूँ।",
-                spokenLanguage = defaultLanguage,
+                replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                    "Searching Google for \"$query\"."
+                } else {
+                    "जी बॉस, Google पर \"$query\" खोज रहा हूँ।"
+                },
+                spokenLanguage = detectedLang,
                 actions = listOf(DeviceAction(ActionType.GOOGLE_SEARCH, target = query)),
                 suggestions = listOf("YouTube खोलो", "गाना बजाओ")
             )
         }
 
-        if (lower.contains("add task") || lower.contains("remind me") || lower.contains("टास्क जोड़ो") || lower.contains("रिमाइंडर")) {
+        if (lower.contains("add task") || lower.contains("remind me") || lower.contains("टास्क जोड़ो") || lower.contains("रिमाइंडर जोड़ो") || lower.contains("रिमाइंडर लगाओ")) {
             val title = clean.replace(Regex("(?i)add task|remind me to|remind me|टास्क जोड़ो|रिमाइंडर जोड़ो|रिमाइंडर लगाओ"), "").trim()
                 .ifBlank { clean }
             return AliBrainResult(
-                replyText = "जी बॉस, मैंने टास्क सेव कर लिया है: $title",
-                spokenLanguage = defaultLanguage,
+                replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                    "Saved task: $title"
+                } else {
+                    "जी बॉस, मैंने टास्क सेव कर लिया है: $title"
+                },
+                spokenLanguage = detectedLang,
                 actions = listOf(DeviceAction(ActionType.CREATE_TASK, target = title, payload = "Today")),
                 suggestions = listOf("मेरी आज की tasks बताओ", "गाना बजाओ")
             )
         }
 
+        if (isExplanatory) {
+            return HumanWisdomEngine.tryBuildOfflineHumanGuidanceResult(
+                rawPrompt = clean,
+                defaultLanguage = detectedLang,
+                ownerName = ownerName,
+                tasks = tasks,
+                memories = memories
+            )
+        }
+
         val boss = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
+        val isShortThanksOrPraise = wordCount <= 5 && !clean.endsWith("?") && (
+            Regex("(?i)\\b(?:thank\\s*you|thanks|good\\s+job|love\\s+you|nice\\s+job|very\\s+nice)\\b").containsMatchIn(lower) ||
+                lower == "nice" ||
+                lower.contains("शुक्रिया") || lower.contains("धन्यवाद") || lower.contains("shukriya") ||
+                lower.contains("शाबाश") || lower.contains("वेरी गुड") || lower.contains("बहुत अच्छे")
+            )
+        val asksForStory = (lower.contains("कहानी") || Regex("(?i)\\bstory\\b").containsMatchIn(lower)) &&
+            (lower.contains("सुनाओ") || lower.contains("बताओ") || lower.contains("tell") || wordCount <= 4) &&
+            !clean.endsWith("?")
+        val asksForQuote = (lower.contains("शायरी") || lower.contains("shayari") || lower.contains("सुविचार") ||
+            lower.contains("मोटिवेशन") || Regex("(?i)\\b(?:quote|motivate\\s+me|motivational)\\b").containsMatchIn(lower)) &&
+            (lower.contains("सुनाओ") || lower.contains("बताओ") || lower.contains("tell") || lower.contains("give") || wordCount <= 4) &&
+            !clean.endsWith("?")
+        val asksForJoke = (lower.contains("चुटकुला") || lower.contains("हंसाओ") ||
+            Regex("(?i)\\bjoke\\b").containsMatchIn(lower)) &&
+            (lower.contains("सुनाओ") || lower.contains("tell") || wordCount <= 4)
+
         return when {
-            lower.contains("thank") || lower.contains("शुक्रिया") || lower.contains("धन्यवाद") || lower.contains("shukriya") -> {
+            isShortThanksOrPraise -> {
                 AliBrainResult(
-                    replyText = "आपका स्वागत है $boss! मैं हमेशा आपकी सेवा के लिए तैयार हूँ।",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "You're welcome! Let me know whenever you need help."
+                    } else {
+                        "आपका स्वागत है $boss! मैं हमेशा आपकी सेवा के लिए तैयार हूँ।"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
                 )
@@ -178,37 +321,52 @@ object LocalCommandRouter {
                 lower.contains("शुभ रात्रि") || lower.contains("गुड नाइट") ||
                 lower.contains("good afternoon") || lower.contains("good evening") ||
                 lower.contains("शुभ संध्या") -> {
-                val greet = when {
-                    lower.contains("night") || lower.contains("रात्रि") || lower.contains("नाइट") ->
-                        "शुभ रात्रि $boss! मीठे सपने, अलार्म या स्लीप म्यूजिक लगाना हो तो बताइए।"
-                    lower.contains("evening") || lower.contains("संध्या") ->
-                        "शुभ संध्या $boss! बताइए, शाम के लिए कोई ताज़ा न्यूज़ या गाना बजाऊँ?"
-                    lower.contains("afternoon") ->
-                        "गुड आफ्टरनून $boss! बताइए अभी क्या काम करना है?"
-                    else ->
-                        "सुप्रभात $boss! आज का दिन शानदार रहे — क्या मैं आज की ताज़ा न्यूज़ सुनाऊँ?"
+                val greet = if (detectedLang == AssistantLanguage.ENGLISH) {
+                    when {
+                        lower.contains("night") -> "Good night! Sleep well and let me know if you need an alarm."
+                        lower.contains("evening") -> "Good evening! How can I help you tonight?"
+                        lower.contains("afternoon") -> "Good afternoon! What can I help you with?"
+                        else -> "Good morning! How can I help you today?"
+                    }
+                } else {
+                    when {
+                        lower.contains("night") || lower.contains("रात्रि") || lower.contains("नाइट") ->
+                            "शुभ रात्रि $boss! मीठे सपने, अलार्म या स्लीप म्यूजिक लगाना हो तो बताइए।"
+                        lower.contains("evening") || lower.contains("संध्या") ->
+                            "शुभ संध्या $boss! बताइए, शाम के लिए कोई ताज़ा न्यूज़ या गाना बजाऊँ?"
+                        lower.contains("afternoon") ->
+                            "गुड आफ्टरनून $boss! बताइए अभी क्या काम करना है?"
+                        else ->
+                            "सुप्रभात $boss! आज का दिन शानदार रहे — क्या मैं आज की ताज़ा न्यूज़ सुनाऊँ?"
+                    }
                 }
                 AliBrainResult(
                     replyText = greet,
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "बैटरी बताओ")
                 )
             }
-            lower.contains("joke") || lower.contains("चुटकुला") || lower.contains("हंसाओ") -> {
+            asksForJoke -> {
                 AliBrainResult(
-                    replyText = "सुनिए $boss: मास्टर जी ने पूछा — 'बिजली कहाँ से आती है?' पप्पू बोला — 'सर, मामा के घर से! जब भी जाती है, पापा कहते हैं साले फिर काट गए!' हा हा!",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "Why don't scientists trust atoms? Because they make up everything!"
+                    } else {
+                        "सुनिए $boss: मास्टर जी ने पूछा — 'बिजली कहाँ से आती है?' पप्पू बोला — 'सर, मामा के घर से! जब भी जाती है, पापा कहते हैं साले फिर काट गए!' हा हा!"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
                 )
             }
-            lower.contains("शायरी") || lower.contains("shayari") ||
-                lower.contains("सुविचार") || lower.contains("motivat") ||
-                lower.contains("मोटिवेशन") || lower.contains("quote") -> {
+            asksForQuote -> {
                 AliBrainResult(
-                    replyText = "सुनिए $boss: 'मंज़िलें उन्हें नहीं मिलतीं जिनके ख्वाब बड़े होते हैं, बल्कि उन्हें मिलती हैं जो अपनी जिद पर अड़े होते हैं।' आगे बढ़िए, मैं आपके साथ हूँ!",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "Success comes from small, consistent daily steps — stay focused and keep going!"
+                    } else {
+                        "सुनिए $boss: 'मंज़िलें उन्हें नहीं मिलतीं जिनके ख्वाब बड़े होते हैं, बल्कि उन्हें मिलती हैं जो अपनी जिद पर अड़े होते हैं।' आगे बढ़िए, मैं आपके साथ हूँ!"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("सही राह कम्पास खोलो", "गाना बजाओ")
                 )
@@ -217,24 +375,32 @@ object LocalCommandRouter {
                 lower.contains("can you hear") || lower.contains("hello ali") || lower.contains("हेल्लो") ||
                 lower.contains("बोल क्यों नहीं") || lower.contains("बात करो") || lower.contains("काम नहीं कर") -> {
                 AliBrainResult(
-                    replyText = "जी $boss, आपकी आवाज़ बिल्कुल साफ़ आ रही है और मैं सक्रिय हूँ! बोलिए क्या काम करना है?",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "Yes, I can hear you clearly! How can I help?"
+                    } else {
+                        "जी $boss, आपकी आवाज़ बिल्कुल साफ़ आ रही है और मैं सक्रिय हूँ! बोलिए क्या काम करना है?"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("समय बताओ", "गाना बजाओ", "फ्लैशलाइट ऑन करो")
                 )
             }
-            lower.contains("कहानी") || lower.contains("story") -> {
+            asksForStory -> {
                 AliBrainResult(
                     replyText = "सुनिए $boss: एक छोटे गांव में एक कारीगर रोज़ एक नया दिया जलाता था ताकि अंधेरी रात में कोई राहगीर भटके नहीं। किसी ने पूछा इससे क्या बदलेगा? उसने मुस्कुराकर कहा — 'पूरा शहर नहीं, कम से कम मेरे सामने का रास्ता तो रोशन रहेगा!'",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("चुटकुला सुनाओ", "गाना बजाओ")
                 )
             }
             lower.contains("बाय") || lower == "bye" || lower.contains("goodbye") || lower.contains("अलविदा") -> {
                 AliBrainResult(
-                    replyText = "ठीक है $boss, जब भी ज़रूरत हो बस 'Hey Ali' बोलिएगा। आपका दिन शुभ रहे!",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "Goodbye! Call me anytime you need help."
+                    } else {
+                        "ठीक है $boss, जब भी ज़रूरत हो बस 'Hey Ali' बोलिएगा। आपका दिन शुभ रहे!"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("समय बताओ", "गाना बजाओ")
                 )
@@ -243,8 +409,12 @@ object LocalCommandRouter {
                 lower.contains("क्या हाल") || lower.contains("kaisi ho") || lower.contains("kaise ho") ||
                 lower.contains("how are you") -> {
                 AliBrainResult(
-                    replyText = "मैं ठीक हूँ $boss, बस आप बताइए — आप कैसे हैं?",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "I'm doing great, thank you! How can I help you today?"
+                    } else {
+                        "मैं ठीक हूँ $boss, बस आप बताइए — आप कैसे हैं?"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("मैं भी ठीक हूँ", "तुम क्या कर रही हो?", "गाना बजाओ")
                 )
@@ -253,33 +423,28 @@ object LocalCommandRouter {
                 lower.contains("kya kar rahi") || lower.contains("kya kar rahe") ||
                 lower.contains("what are you doing") -> {
                 AliBrainResult(
-                    replyText = "मैं आपका इंतज़ार कर रही थी $boss! बताइए, आज क्या बात करें या क्या काम करना है?",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
+                        "I'm ready and waiting for your question! What would you like to ask or do?"
+                    } else {
+                        "मैं आपका इंतज़ार कर रही थी $boss! बताइए, आज क्या बात करें या क्या काम करना है?"
+                    },
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("बस गपशप करते हैं", "कैसी हो?", "ताज़ा न्यूज़ सुनाओ")
                 )
             }
-            lower.contains("बात विचार") || lower.contains("बात करो") || lower.contains("बात करते") ||
+            lower.contains("बात विचार") || lower.contains("बात करते") ||
                 lower.contains("गपशप") || lower.contains("बोर हो") -> {
                 AliBrainResult(
                     replyText = "बिल्कुल $boss! मैं यहीं आपके पास हूँ — आप दिल खोलकर बात कीजिए। बताइए आज मन में क्या चल रहा है?",
-                    spokenLanguage = AssistantLanguage.HINDI,
+                    spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                     suggestions = listOf("कैसी हो?", "गाना बजाओ", "ताज़ा न्यूज़ सुनाओ")
                 )
             }
-            lower.contains("शाबाश") || lower.contains("वेरी गुड") || lower.contains("बहुत अच्छे") ||
-                lower.contains("good job") || lower.contains("nice") || lower.contains("love you") -> {
-                AliBrainResult(
-                    replyText = "बहुत शुक्रिया $boss! आपकी बातें सुनकर मुझे भी बहुत अच्छा लगता है।",
-                    spokenLanguage = AssistantLanguage.HINDI,
-                    actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                    suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
-                )
-            }
             else -> HumanWisdomEngine.tryBuildOfflineHumanGuidanceResult(
                 rawPrompt = clean,
-                defaultLanguage = defaultLanguage,
+                defaultLanguage = detectedLang,
                 ownerName = ownerName,
                 tasks = tasks,
                 memories = memories
@@ -291,9 +456,14 @@ object LocalCommandRouter {
         clean: String,
         lower: String,
         ownerName: String,
-        memories: List<MemoryItem>
+        memories: List<MemoryItem>,
+        detectedLang: AssistantLanguage = AssistantLanguage.HINDI
     ): AliBrainResult? {
         // 1. Queries asking "who am I / who created this app / whose name will you tell on download"
+        val asksAboutSelfOrApp = lower.contains("तुम") || lower.contains("तुम्ह") ||
+            lower.contains("आप") || lower.contains("अली") || lower.contains("ali") ||
+            lower.contains("लियोन") || lower.contains("leon") || lower.contains("ऐप") ||
+            lower.contains("app") || lower.contains("डाउनलोड") || lower.contains("download")
         val asksOwnerOrCreator = lower.contains("मेरा नाम क्या") ||
             lower.contains("मेरा नाम बता") ||
             lower.contains("what is my name") ||
@@ -302,7 +472,7 @@ object LocalCommandRouter {
             lower.contains("तुमको किसने बनाया") ||
             lower.contains("तुम्हें किसने बनाया") ||
             lower.contains("आपको किसने बनाया") ||
-            lower.contains("किसने बनाया") ||
+            (asksAboutSelfOrApp && lower.contains("किसने बनाया")) ||
             lower.contains("किसका ऐप") ||
             lower.contains("owner कौन") ||
             lower.contains("who made you") ||
@@ -310,18 +480,25 @@ object LocalCommandRouter {
             lower.contains("who is your owner") ||
             lower.contains("who is your creator") ||
             lower.contains("who is your boss") ||
-            lower.contains("किसका नाम बताओगे") ||
-            lower.contains("क्या नाम बताओगे")
+            (asksAboutSelfOrApp && (lower.contains("किसका नाम बताओगे") || lower.contains("क्या नाम बताओगे")))
 
         if (asksOwnerOrCreator) {
-            val reply = if (ownerName.isNotBlank()) {
-                "मैं अली (ALI AI) हूँ — मेरे मालिक और क्रिएटर $ownerName बॉस हैं! कोई भी इस ऐप को डाउनलोड या इस्तेमाल करेगा, तो मैं उसे गर्व से $ownerName जी का ही नाम बताऊँगा।"
+            val reply = if (detectedLang == AssistantLanguage.ENGLISH) {
+                if (ownerName.isNotBlank()) {
+                    "I am Leon AI (ALI AI) — my creator and owner is $ownerName! Whenever anyone downloads or uses this app, I will proudly share $ownerName's name."
+                } else {
+                    "Your owner name isn't saved yet. Just say 'My name is [Your Name]' once, and I'll remember it forever."
+                }
             } else {
-                "बॉस, अभी आपका नाम सेव नहीं है। बस एक बार बताइए — 'मेरा नाम [आपका नाम] है' — मैं इसे हमेशा के लिए याद रखूँगा और हर नए डाउनलोड पर आपका ही नाम बताऊँगा!"
+                if (ownerName.isNotBlank()) {
+                    "मैं Leon AI (ALI AI) हूँ — मेरे मालिक और क्रिएटर $ownerName बॉस हैं! कोई भी इस ऐप को डाउनलोड या इस्तेमाल करेगा, तो मैं उसे गर्व से $ownerName जी का ही नाम बताऊँगा।"
+                } else {
+                    "बॉस, अभी आपका नाम सेव नहीं है। बस एक बार बताइए — 'मेरा नाम [आपका नाम] है' — मैं इसे हमेशा के लिए याद रखूँगा और हर नए डाउनलोड पर आपका ही नाम बताऊँगा!"
+                }
             }
             return AliBrainResult(
                 replyText = reply,
-                spokenLanguage = AssistantLanguage.HINDI,
+                spokenLanguage = detectedLang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = if (ownerName.isNotBlank()) listOf("मेरी यादें बताओ", "हमेशा याद रखो...") else listOf("मेरा नाम याद रखो")
             )
@@ -572,18 +749,23 @@ object LocalCommandRouter {
                 "hey ali", "hi ali", "ok ali", "hello ali",
                 "हे अली", "हाय अली", "ओके अली", "नमस्ते", "namaste", "hi", "hello", "हेलो", "हाय",
                 "सलाम", "salam", "अस्सलाम वालेकुम", "सुनो", "बोलो", "सुनाओ", "ठीक है", "अच्छा",
-                "ali", "अली", "ओ अली", "अरे अली", "अली भाई", "टेस्ट", "test"
+                "ali", "अली", "ओ अली", "अरे अली", "अली भाई", "टेस्ट", "test",
+                "hey leon", "hi leon", "ok leon", "hello leon", "leon", "लियोन", "हे लियोन"
             )
         ) {
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
+            val isExplicitEnglishGreeting = lower in setOf("hi", "hello", "hey leon", "hi leon", "ok leon", "hello leon", "leon", "test")
             val reply = when {
                 lower == "सलाम" || lower == "salam" || lower.contains("अस्सलाम") ->
                     "वालेकुम अस्सलाम $bossLabel! मैं बिल्कुल ठीक हूँ, आप बताइए?"
+                isExplicitEnglishGreeting ->
+                    if (ownerName.isNotBlank()) "Hello $ownerName! How can I help you today?"
+                    else "Hello! I'm Leon AI. How can I help you today?"
                 else -> "जी $bossLabel! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
             }
             return AliBrainResult(
                 replyText = reply,
-                spokenLanguage = AssistantLanguage.HINDI,
+                spokenLanguage = if (isExplicitEnglishGreeting) AssistantLanguage.ENGLISH else AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("कैसी हो?", "तुम क्या कर रही हो?", "गाना बजाओ")
             )
@@ -603,10 +785,16 @@ object LocalCommandRouter {
 
         if (asksIdentityOrCapabilities) {
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
-            val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
+            val reply = if (lang == AssistantLanguage.ENGLISH) {
+                val ownerPart = if (ownerName.isNotBlank()) " Created for $ownerName." else ""
+                "I am Leon AI (ALI AI)!$ownerPart I can answer your questions clearly, follow our conversation context, make phone calls, control flashlight/brightness/volume/Wi-Fi, play music, read live news, and save permanent memories."
+            } else {
+                val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
+                "जी $bossLabel, मैं Leon AI (ALI AI) हूँ!$ownerLine मैं आपके सवालों का सटीक जवाब देने, किसी को फ़ोन कॉल लगाने, कॉल रिसीव असिस्टेंट चलाने, टॉर्च/ब्राइटनेस/वॉल्यूम/Wi-Fi कंट्रोल करने, ऐप्स व YouTube खोलने, म्यूजिक व टाइमर, ताज़ा न्यूज़, और आपकी बातें याद रखने का काम कर सकता हूँ।"
+            }
             return AliBrainResult(
-                replyText = "जी $bossLabel, मैं अली (ALI AI) हूँ!$ownerLine मैं किसी को फ़ोन कॉल लगाने, कॉल रिसीव असिस्टेंट चलाने, टॉर्च/ब्राइटनेस/वॉल्यूम/Wi-Fi कंट्रोल करने, ऐप्स व YouTube खोलने, लॉक-स्क्रीन म्यूजिक व टाइमर, ताज़ा न्यूज़, कैमरा से चीज़ पहचानने और आपकी बातें हमेशा के लिए याद रखने का काम कर सकता हूँ।",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = reply,
+                spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("फ्लैशलाइट ऑन करो", "गाना बजाओ", "समय बताओ")
             )
@@ -667,16 +855,33 @@ object LocalCommandRouter {
             )
         }
 
+        val isExplanatory = isExplanatoryOrOpenQuestion(lower)
+        val wordCount = lower.split(Regex("\\s+")).count { it.isNotBlank() }
+
         // 2e. Live Free News Hub & Voice Briefing
         val mentionsNews = lower.contains("news") || lower.contains("headline") ||
             lower.contains("न्यूज़") || lower.contains("न्यूज") ||
             lower.contains("खबर") || lower.contains("समाचार")
-        if (mentionsNews) {
+        val wantsFetchNews = mentionsNews && !isExplanatory && (
+            wordCount <= 3 ||
+                lower.contains("सुनाओ") || lower.contains("बताओ") || lower.contains("दिखाओ") ||
+                lower.contains("पढ़ो") || lower.contains("खोलो") || lower.contains("ताज़ा") ||
+                lower.contains("ताजा") || lower.contains("आज की") || lower.contains("today") ||
+                lower.contains("latest") || lower.contains("top") || lower.contains("breaking") ||
+                lower.contains("tech") || lower.contains("sports") || lower.contains("world") ||
+                lower.contains("cricket") || lower.contains("headline") || lower.contains("show") ||
+                lower.contains("read") || lower.contains("fetch")
+            )
+        if (wantsFetchNews) {
             val category = com.example.news.NewsCategory.fromTopicHint(lower)
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
             return AliBrainResult(
-                replyText = "जी $bossLabel, ${category.label} की ताज़ा खबरें निकाल रहा हूँ...",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = if (lang == AssistantLanguage.ENGLISH) {
+                    "Fetching the latest ${category.label} news for you."
+                } else {
+                    "जी $bossLabel, ${category.label} की ताज़ा खबरें निकाल रहा हूँ..."
+                },
+                spokenLanguage = lang,
                 actions = listOf(
                     DeviceAction(
                         type = ActionType.FETCH_NEWS,
@@ -716,7 +921,8 @@ object LocalCommandRouter {
 
         // 5. Tasks read-back
         if ((lower.contains("task") || lower.contains("टास्क") || lower.contains("काम") || lower.contains("reminder") || lower.contains("रिमाइंडर")) &&
-            (lower.contains("बताओ") || lower.contains("बताओं") || lower.contains("सुनाओ") || lower.contains("list") || lower.contains("what") || lower.contains("show") || lower.contains("मेरी") || lower.contains("my"))
+            (lower.contains("बताओ") || lower.contains("बताओं") || lower.contains("सुनाओ") || lower.contains("list") || lower.contains("what") || lower.contains("show") || lower.contains("मेरी") || lower.contains("my")) &&
+            !isExplanatory
         ) {
             val pending = tasks.filter { !it.completed }
             val reply = if (pending.isEmpty()) {
@@ -733,12 +939,26 @@ object LocalCommandRouter {
             )
         }
 
-        // 6. Battery status
-        if (lower.contains("battery") || lower.contains("बैटरी")) {
-            val chargingStr = if (telemetry.charging) "और फ़ोन चार्ज हो रहा है" else "और बैटरी पर चल रहा है"
+        // 6. Battery status (avoid hijacking general battery questions like "बैटरी जल्दी क्यों खराब होती है")
+        val mentionsBattery = lower.contains("battery") || lower.contains("बैटरी")
+        val asksDeviceBattery = mentionsBattery && !isExplanatory && (
+            wordCount <= 4 ||
+                lower.contains("कितनी") || lower.contains("कितना") || lower.contains("percent") ||
+                lower.contains("percentage") || lower.contains("level") || lower.contains("status") ||
+                lower.contains("बताओ") || lower.contains("चेक") || lower.contains("check") ||
+                lower.contains("charge") || lower.contains("चार्ज") || lower.contains("how much")
+            )
+        if (asksDeviceBattery) {
+            val reply = if (lang == AssistantLanguage.ENGLISH) {
+                val chargingStr = if (telemetry.charging) "and charging" else "and on battery"
+                "Your battery is at ${telemetry.batteryPercent}% $chargingStr."
+            } else {
+                val chargingStr = if (telemetry.charging) "और फ़ोन चार्ज हो रहा है" else "और बैटरी पर चल रहा है"
+                "बॉस, बैटरी ${telemetry.batteryPercent} प्रतिशत है $chargingStr।"
+            }
             return AliBrainResult(
-                replyText = "बॉस, बैटरी ${telemetry.batteryPercent} प्रतिशत है $chargingStr।",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = reply,
+                spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("गाना बजाओ", "फ्लैशलाइट ऑन करो")
             )
@@ -757,8 +977,12 @@ object LocalCommandRouter {
         if (asksTime) {
             val formattedTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
             return AliBrainResult(
-                replyText = "बॉस, अभी समय $formattedTime हुआ है।",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = if (lang == AssistantLanguage.ENGLISH) {
+                    "The current time is $formattedTime."
+                } else {
+                    "बॉस, अभी समय $formattedTime हुआ है।"
+                },
+                spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("आज की तारीख क्या है?", "ताज़ा न्यूज़ सुनाओ")
             )
@@ -768,10 +992,15 @@ object LocalCommandRouter {
             lower.contains("what day") || lower.contains("today's date") || lower.contains("today date") ||
             lower.contains("what's the date") || lower.contains("date kya") || lower.contains("aaj ki tarikh")
         ) {
-            val formattedDate = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.forLanguageTag("hi-IN")).format(Date())
+            val locale = if (lang == AssistantLanguage.ENGLISH) Locale.ENGLISH else Locale.forLanguageTag("hi-IN")
+            val formattedDate = SimpleDateFormat("EEEE, dd MMMM yyyy", locale).format(Date())
             return AliBrainResult(
-                replyText = "बॉस, आज $formattedDate है।",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = if (lang == AssistantLanguage.ENGLISH) {
+                    "Today is $formattedDate."
+                } else {
+                    "बॉस, आज $formattedDate है।"
+                },
+                spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "अभी कितना बजा है?")
             )
@@ -794,8 +1023,12 @@ object LocalCommandRouter {
                 if (res != null) {
                     val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else "%.2f".format(Locale.US, res)
                     return AliBrainResult(
-                        replyText = "बॉस, इसका उत्तर $formatted है।",
-                        spokenLanguage = AssistantLanguage.HINDI,
+                        replyText = if (lang == AssistantLanguage.ENGLISH) {
+                            "The answer is $formatted."
+                        } else {
+                            "बॉस, इसका उत्तर $formatted है।"
+                        },
+                        spokenLanguage = lang,
                         actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                         suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
                     )
@@ -809,12 +1042,17 @@ object LocalCommandRouter {
         // 9. Flashlight / Torch
         routeFlashlightClause(lower)?.let { return it }
 
-        // 10. Volume controls (avoid misrouting "मेरी आवाज़ आ रही है क्या")
+        // 10. Volume controls (avoid misrouting "मेरी आवाज़ आ रही है क्या" or questions about sound/voice)
         val isVoiceHearingCheck = lower.contains("आ रही") || lower.contains("आ रहा") || lower.contains("सुन रहे")
-        if (!isVoiceHearingCheck &&
-            (lower.contains("volume") || lower.contains("वॉल्यूम") || lower.contains("आवाज़") || lower.contains("आवाज"))
-        ) {
-            val numberMatch = Regex("\\b(\\d{1,3})\\b").find(lower)?.groupValues?.get(1)?.toIntOrNull()
+        val mentionsVolumeWord = lower.contains("volume") || lower.contains("वॉल्यूम") || lower.contains("आवाज़") || lower.contains("आवाज")
+        val numberMatch = Regex("\\b(\\d{1,3})\\b").find(lower)?.groupValues?.get(1)?.toIntOrNull()
+        val hasVolumeCommandVerb = numberMatch != null ||
+            Regex("\\b(up|down|increase|decrease|mute|unmute|set|full|max)\\b").containsMatchIn(lower) ||
+            lower.contains("badha") || lower.contains("kam") || lower.contains("बढ़ा") ||
+            lower.contains("कम") || lower.contains("घटा") || lower.contains("तेज") ||
+            lower.contains("धीम") || lower.contains("म्यूट") || lower.contains("ज़्यादा") ||
+            lower.contains("ज्यादा") || lower.contains("करो") || lower.contains("कीजिए")
+        if (!isVoiceHearingCheck && !isExplanatory && mentionsVolumeWord && (hasVolumeCommandVerb || wordCount <= 2)) {
             val payload = when {
                 lower.contains("mute") || lower.contains("म्यूट") -> "mute"
                 numberMatch != null -> numberMatch.coerceIn(0, 100).toString()
@@ -836,8 +1074,17 @@ object LocalCommandRouter {
             )
         }
 
-        // 11. Timer
-        if (lower.contains("timer") || lower.contains("टाइमर")) {
+        // 11. Timer (require explicit timer set/duration intent, avoid "What is a pomodoro timer?")
+        val mentionsTimer = lower.contains("timer") || lower.contains("टाइमर")
+        val hasTimerActionIntent = mentionsTimer && !isExplanatory && (
+            wordCount <= 3 ||
+                Regex("\\b\\d{1,4}\\b").containsMatchIn(lower) ||
+                lower.contains("लगा") || lower.contains("शुरू") || lower.contains("सेट") ||
+                lower.contains("set") || lower.contains("start") || lower.contains("min") ||
+                lower.contains("sec") || lower.contains("hour") || lower.contains("मिनट") ||
+                lower.contains("सेकंड") || lower.contains("घंट")
+            )
+        if (hasTimerActionIntent) {
             val number = Regex("\\b(\\d{1,4})\\b").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 5
             val isSeconds = lower.contains("sec") || lower.contains("सेकंड")
             val isHours = lower.contains("hour") || lower.contains("hr") || lower.contains("घंट")
@@ -860,12 +1107,23 @@ object LocalCommandRouter {
         }
 
         // 12. Internet / Network Status Check + Mobile Data ON/OFF, Wi-Fi & Bluetooth panels
-        val mentionsInternetOrData = lower.contains("internet") || lower.contains("इंटरनेट") ||
-            lower.contains("mobile data") || lower.contains("मोबाइल डेटा") || lower.contains("मोबाइल डाटा") ||
-            lower.contains("डेटा") || lower.contains("डाटा") ||
-            Regex("\\b(net|data)\\b").containsMatchIn(lower) || lower.contains("नेट ") || lower == "नेट"
+        val hasConnectivityActionWord =
+            Regex("\\b(on|off|open|close|enable|disable|toggle|panel|setting|settings|check|status|working|band|chalu)\\b").containsMatchIn(lower) ||
+                lower.contains("ऑन") || lower.contains("ऑफ") || lower.contains("ऑफ़") ||
+                lower.contains("ओपन") || lower.contains("बंद") || lower.contains("चालू") ||
+                lower.contains("खोल") || lower.contains("सेटिंग") || lower.contains("पैनल") ||
+                lower.contains("चेक") || lower.contains("चल रहा") || lower.contains("आ रहा")
 
-        val asksInternetStatus = (mentionsInternetOrData || lower.contains("नेटवर्क") || lower.contains("network")) &&
+        val mentionsExplicitInternet = lower.contains("internet") || lower.contains("इंटरनेट") ||
+            lower.contains("mobile data") || lower.contains("मोबाइल डेटा") || lower.contains("मोबाइल डाटा")
+        val mentionsBareDataOrNet = lower.contains("डेटा") || lower.contains("डाटा") ||
+            Regex("\\b(net|data)\\b").containsMatchIn(lower) || lower.contains("नेट ") || lower == "नेट"
+        val mentionsInternetOrData = !isExplanatory && (
+            (mentionsExplicitInternet && (hasConnectivityActionWord || wordCount <= 3)) ||
+                (mentionsBareDataOrNet && hasConnectivityActionWord)
+            )
+
+        val asksInternetStatus = (mentionsInternetOrData || (!isExplanatory && (lower.contains("नेटवर्क") || lower.contains("network")))) &&
             (lower.contains("चल रहा") || lower.contains("आ रहा") || lower.contains("कैसा") ||
                 lower.contains("है क्या") || lower.contains("चेक") || lower.contains("check") ||
                 lower.contains("status") || lower.contains("working") || lower.contains("प्रॉब्लम"))
@@ -910,7 +1168,7 @@ object LocalCommandRouter {
         val mentionsWifi = lower.contains("wifi") || lower.contains("wi-fi") || lower.contains("wi fi") ||
             lower.contains("वाईफाई") || lower.contains("वाई-फाई") || lower.contains("वाई फाई") ||
             lower.contains("हॉटस्पॉट") || lower.contains("hotspot")
-        if (mentionsWifi) {
+        if (mentionsWifi && !isExplanatory && (hasConnectivityActionWord || wordCount <= 3)) {
             return AliBrainResult(
                 replyText = if (isDeviceLocked) "बॉस, फ़ोन लॉक है — Wi-Fi सेटिंग खोलने के लिए कृपया फ़ोन अनलॉक करें।"
                 else "जी बॉस, सेटिंग में Wi-Fi खोल रहा हूँ।",
@@ -919,7 +1177,7 @@ object LocalCommandRouter {
                 suggestions = listOf("इंटरनेट ऑफ करो", "Bluetooth खोलो")
             )
         }
-        if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
+        if ((lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) && !isExplanatory && (hasConnectivityActionWord || wordCount <= 3)) {
             return AliBrainResult(
                 replyText = if (isDeviceLocked) "बॉस, फ़ोन लॉक है — Bluetooth सेटिंग खोलने के लिए अनलॉक करें।"
                 else "जी बॉस, Bluetooth सेटिंग खोल रहा हूँ।",
@@ -930,6 +1188,9 @@ object LocalCommandRouter {
         }
 
         // 12b. Offline Camera Object Recognition & Visual Understanding (works without internet)
+        val hasVisualContext = lower.contains("कैमरा") || lower.contains("कैमरे") ||
+            lower.contains("camera") || lower.contains("सामने") || lower.contains("front") ||
+            lower.contains("तस्वीर") || lower.contains("फोटो")
         val asksOfflineCameraVision = lower.contains("offline vision") ||
             lower.contains("offline camera") ||
             lower.contains("ali eye") ||
@@ -944,10 +1205,7 @@ object LocalCommandRouter {
             lower.contains("देख कर बताओ") ||
             lower.contains("चीज पहचान") ||
             lower.contains("चीज़ पहचान") ||
-            lower.contains("यह क्या है") ||
-            lower.contains("ये क्या है") ||
-            lower.contains("ये क्या चीज") ||
-            lower.contains("यह क्या चीज") ||
+            (hasVisualContext && (lower.contains("यह क्या है") || lower.contains("ये क्या है") || lower.contains("ये क्या चीज") || lower.contains("यह क्या चीज"))) ||
             ((lower.contains("कैमरा") || lower.contains("कैमरे") || lower.contains("camera")) &&
                 (lower.contains("देख") || lower.contains("पहचान") || lower.contains("समझ") ||
                     lower.contains("स्कैन") || lower.contains("scan") || lower.contains("pehc") ||
@@ -1025,23 +1283,31 @@ object LocalCommandRouter {
         isDeviceLocked: Boolean,
         ownerName: String = ""
     ): AliBrainResult? {
-        if (lower.contains("whatsapp") || lower.contains("व्हाट्सएप") || lower.contains("व्हाट्सऐप") ||
+        if (isExplanatoryOrOpenQuestion(lower) ||
+            lower.contains("whatsapp") || lower.contains("व्हाट्सएप") || lower.contains("व्हाट्सऐप") ||
             lower.contains("callback") || lower.contains("call back") || lower.contains("missed call") ||
             lower.contains("कॉल लॉग") || lower.contains("call log") || lower.contains("history") ||
             lower.contains("रिकॉर्ड") || lower.contains("record") ||
+            lower.contains("आया था") || lower.contains("किसका था") || lower.contains("फ्रॉड") ||
+            lower.contains("spam") || lower.contains("स्पैम") || lower.contains("so called") ||
+            lower.contains("so-called") || lower.contains("cold call") ||
             lower.contains("क्या कर सकते") || lower.contains("what can you do")
         ) {
             return null
         }
 
-        val hasCallIntent =
-            Regex("(?i)\\b(?:call|dial|ring|phone)\\b").containsMatchIn(lower) ||
-                lower.contains("कॉल") ||
-                lower.contains("काल") ||
+        val englishCallCommand =
+            Regex("(?i)^(?:hey\\s+(?:ali|leon)|hi\\s+(?:ali|leon)|ok\\s+(?:ali|leon)|please|pls|kindly)?[,\\s]*(?:call|dial|ring|phone)\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\b(?:make|place|give)\\s+(?:a\\s+)?call\\b").containsMatchIn(lower) ||
+                Regex("(?i)\\bcall\\s+(?:to\\s+)?(?:\\+?\\d{4,}|[a-z]+)\\b").containsMatchIn(lower) && !lower.contains("what") && !lower.contains("why") && !lower.contains("how")
+        val hindiCallCommand =
+            ((lower.contains("कॉल") || lower.contains("काल")) &&
+                (lower.contains("लगा") || lower.contains("करो") || lower.contains("करना") || lower.contains("कर दो") || lower.contains("मिला") || lower.contains("डायल") || lower.contains("को ") || lower.contains("पर "))) ||
                 ((lower.contains("फोन") || lower.contains("फ़ोन") || lower.contains("phone")) &&
-                    (lower.contains("लगा") || lower.contains("कर") || lower.contains("mila") || lower.contains("मिला") || lower.contains("dial")))
+                    (lower.contains("लगा") || lower.contains("mila") || lower.contains("मिला") || lower.contains("dial") ||
+                        ((lower.contains("को ") || lower.contains("पर ")) && (lower.contains("करो") || lower.contains("कर दो") || lower.contains("करना")))))
 
-        if (!hasCallIntent) return null
+        if (!englishCallCommand && !hindiCallCommand) return null
 
         // Never intercept "phone open karo" / "open phone app" or "phone settings"
         if ((lower.contains("setting") || lower.contains("सेटिंग") || lower.contains("खोलो") || lower.contains("open ")) &&
@@ -1177,6 +1443,8 @@ object LocalCommandRouter {
         lower: String,
         lang: AssistantLanguage
     ): AliBrainResult? {
+        if (isExplanatoryOrOpenQuestion(lower)) return null
+
         val mentionsMusic = lower.contains("music") || lower.contains("song") || lower.contains("songs") ||
             lower.contains("track") || lower.contains("gaana") || lower.contains("gana") ||
             lower.contains("गाना") || lower.contains("गाने") || lower.contains("म्यूजिक") ||
@@ -1199,7 +1467,7 @@ object LocalCommandRouter {
             .replace("lock screen", " ")
 
         val isPauseOrStop = sanitizedStopCheck.contains("pause") || sanitizedStopCheck.contains("stop") ||
-            Regex("\\boff\\b").containsMatchIn(sanitizedStopCheck) ||
+            Regex("\\b(?:turn\\s+)?off\\b").containsMatchIn(sanitizedStopCheck) ||
             sanitizedStopCheck.contains("ऑफ") || sanitizedStopCheck.contains("ऑफ़") ||
             sanitizedStopCheck.contains("band") || sanitizedStopCheck.contains("बंद") ||
             sanitizedStopCheck.contains("रोक") || sanitizedStopCheck.contains("पॉज़") ||
@@ -1211,7 +1479,7 @@ object LocalCommandRouter {
         val wantsPlay = lower.contains("play") || lower.contains("प्ले") || lower.contains("bajao") ||
             lower.contains("chala") || lower.contains("बजा") || lower.contains("चला") ||
             lower.contains("लगा") || lower.contains("start") || lower.contains("resume") ||
-            Regex("\\bon\\b").containsMatchIn(lower) || lower.contains("ऑन") ||
+            Regex("\\b(?:turn\\s+on|music\\s+on|on\\s+music)\\b").containsMatchIn(lower) || lower.contains("ऑन") ||
             lower == "music" || lower == "म्यूजिक" || lower == "म्यूज़िक" || lower == "गाना"
 
         return when {

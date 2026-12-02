@@ -10,8 +10,22 @@ enum class AssistantLanguage(val code: String, val label: String, val localeTag:
     HINGLISH("hinglish", "Hinglish", "hi-IN");
 
     companion object {
+        private val HINDI_ROMAN_MARKERS = Regex(
+            pattern = "\\b(?:kya|kaise|kaisi|kaisa|karo|karna|kardo|batao|bataiye|sunao|chalu|band|mera|meri|mere|tum|tumko|tumhe|aap|aapko|hai|hain|hoon|hu|nahi|haan|han|gaana|gana|naam|yaad|samay|kitna|kitne|kahan|kaha|kaun|kyun|kyu|bhai|yaar|achha|accha|theek|shukriya|dhanyawad|namaste|salam|kholo|bajao|lagao|bhejo|ruk|ruko|bolo|suno|samjhao)\\b",
+            option = RegexOption.IGNORE_CASE
+        )
+
         fun fromCode(raw: String?): AssistantLanguage =
             entries.firstOrNull { it.code == raw } ?: HINDI
+
+        fun detectFromInput(text: String, fallback: AssistantLanguage = HINDI): AssistantLanguage {
+            val clean = text.trim()
+            if (clean.isEmpty()) return fallback
+            if (clean.any { it in '\u0900'..'\u097F' }) return HINDI
+            if (HINDI_ROMAN_MARKERS.containsMatchIn(clean)) return HINDI
+            if (clean.any { it in 'A'..'Z' || it in 'a'..'z' }) return ENGLISH
+            return fallback
+        }
     }
 }
 

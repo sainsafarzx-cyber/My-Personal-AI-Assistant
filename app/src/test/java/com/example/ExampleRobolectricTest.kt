@@ -77,17 +77,8 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("command_input").assertIsDisplayed()
         composeRule.onNodeWithTag("hud_always_ready_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("emergency_stop_button").assertDoesNotExist()
-        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
-        composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
-        composeRule.onNodeWithTag("welcome_start_button").assertDoesNotExist()
-
-        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chat_drawer_panel").assertIsDisplayed()
-        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertDoesNotExist()
+        composeRule.onNodeWithTag("hud_internet_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
         composeRule.onNodeWithTag("welcome_start_button").assertDoesNotExist()
 
@@ -111,7 +102,21 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ALI MEMORY & FOREVER IDENTITY").assertIsDisplayed()
         composeRule.onNodeWithTag("owner_identity_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("save_owner_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_owner_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_internet_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
+
+        // Toggle relocated chat drawer open & closed inside MemoryScreen
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_drawer_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("hud_chat_corner_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
+
         composeRule.onNodeWithTag("memory_list").performScrollToIndex(2)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("always_ready_switch").assertIsDisplayed()
@@ -780,6 +785,8 @@ class ExampleRobolectricTest {
     @Test
     fun `hud voice toggle and live news hub navigation work cleanly without blocking`() {
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_memory").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("hud_voice_toggle").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("hud_internet_toggle").performScrollTo().assertIsDisplayed()
@@ -792,7 +799,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("news_back_button").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
     }
 
     @Test
@@ -877,6 +884,8 @@ class ExampleRobolectricTest {
     @Test
     fun `hud eye ai button opens offline vision screen and navigates back cleanly`() {
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_memory").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("hud_offline_vision_button").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -885,7 +894,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("vision_back_button").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
     }
 
     @Test
@@ -1048,7 +1057,9 @@ class ExampleRobolectricTest {
     @Test
     fun `hud social button opens social auto-poster studio generates caption and navigates back`() {
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("hud_social_button").performClick()
+        composeRule.onNodeWithTag("nav_memory").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hud_social_button").performScrollTo().performClick()
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("social_screen_title").assertIsDisplayed()
@@ -1071,12 +1082,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("social_caption_input").performTextInput("Morning ride")
         composeRule.waitForIdle()
 
-        // Scroll back up to header and navigate back to HUD
+        // Scroll back up to header and navigate back to Memory
         composeRule.onNodeWithTag("social_list").performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("social_back_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("command_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
     }
 
     @Test
@@ -1183,6 +1194,8 @@ class ExampleRobolectricTest {
     @Test
     fun `hud compass button opens life compass analyzes dilemma adds task step and returns`() {
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_memory").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("hud_compass_button").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -1212,12 +1225,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("compass_add_task_0").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
-        // Scroll back to header (Item 0) and return to HUD
+        // Scroll back to header (Item 0) and return to Memory
         composeRule.onNodeWithTag("compass_list").performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("compass_back_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
     }
 
     @Test
@@ -1292,6 +1305,8 @@ class ExampleRobolectricTest {
     @Test
     fun `hud call assistant button opens call receptionist simulates unanswered call and saves report`() {
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_memory").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("hud_call_assistant_button").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -1325,12 +1340,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("call_save_task_0").performClick()
         composeRule.waitForIdle()
 
-        // Scroll back to header (Item 0) and navigate back to HUD
+        // Scroll back to header (Item 0) and navigate back to Memory
         composeRule.onNodeWithTag("call_assistant_list").performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("call_back_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_bottom_control_bar").assertIsDisplayed()
     }
 
     @Test
@@ -1674,5 +1689,98 @@ class ExampleRobolectricTest {
         assertEquals(4, decodedWav.pcmBytes.size)
         assertEquals(0x11.toByte(), decodedWav.pcmBytes[0])
     }
+
+    @Test
+    fun `open ended Hindi and English questions are never hijacked by local command router`() {
+        val telemetry = DeviceTelemetry(batteryPercent = 85, internetConnected = true)
+
+        val hijackedPreviously = listOf(
+            "ताजमहल किसने बनाया?",
+            "मोबाइल की बैटरी जल्दी क्यों खराब होती है?",
+            "इंटरनेट किसने बनाया?",
+            "इंसान की आवाज़ कैसे बनती है?",
+            "यह खबर सच है या झूठ?",
+            "What do you call a baby lion?",
+            "How does Wi-Fi work?",
+            "What is a pomodoro timer?",
+            "Is Nice a city in France?",
+            "What is the story behind Taj Mahal?",
+            "यह क्या है — भारत का राष्ट्रीय पक्षी कौन है?"
+        )
+
+        hijackedPreviously.forEach { question ->
+            assertNull(
+                "Fast-path should NOT hijack question: $question",
+                LocalCommandRouter.tryFastPath(
+                    rawPrompt = question,
+                    defaultLanguage = AssistantLanguage.HINDI,
+                    telemetry = telemetry,
+                    notifications = emptyList(),
+                    tasks = emptyList(),
+                    isDeviceLocked = false,
+                    ownerName = "राहुल"
+                )
+            )
+            assertNull(
+                "Fallback should NOT hijack question: $question",
+                LocalCommandRouter.tryFallback(
+                    rawPrompt = question,
+                    defaultLanguage = AssistantLanguage.HINDI,
+                    telemetry = telemetry,
+                    notifications = emptyList(),
+                    tasks = emptyList(),
+                    isDeviceLocked = false,
+                    ownerName = "राहुल"
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `language detection, unclear clarification, and wikipedia fallback gating work accurately`() {
+        assertEquals(
+            AssistantLanguage.ENGLISH,
+            AssistantLanguage.detectFromInput("What is photosynthesis in plants?", AssistantLanguage.HINDI)
+        )
+        assertEquals(
+            AssistantLanguage.HINDI,
+            AssistantLanguage.detectFromInput("प्रकाश संश्लेषण क्या होता है?", AssistantLanguage.ENGLISH)
+        )
+        assertEquals(
+            AssistantLanguage.HINDI,
+            AssistantLanguage.detectFromInput("Mera naam kya hai", AssistantLanguage.ENGLISH)
+        )
+
+        assertTrue(LocalCommandRouter.isUnclearOrFragmentPrompt("..."))
+        assertTrue(LocalCommandRouter.isUnclearOrFragmentPrompt("hmm"))
+        assertTrue(LocalCommandRouter.isUnclearOrFragmentPrompt("अं"))
+        assertFalse(LocalCommandRouter.isUnclearOrFragmentPrompt("भारत की राजधानी क्या है?"))
+        assertFalse(LocalCommandRouter.isUnclearOrFragmentPrompt("time"))
+
+        val clarifyEn = LocalCommandRouter.buildClarificationResult(AssistantLanguage.ENGLISH)
+        assertEquals(AssistantLanguage.ENGLISH, clarifyEn.spokenLanguage)
+        assertTrue(clarifyEn.replyText.contains("clarify", ignoreCase = true))
+
+        val clarifyHi = LocalCommandRouter.buildClarificationResult(AssistantLanguage.HINDI)
+        assertEquals(AssistantLanguage.HINDI, clarifyHi.spokenLanguage)
+        assertTrue(clarifyHi.replyText.contains("दोबारा"))
+
+        // PublicKnowledgeFallback must ignore personal/conversational queries and reject unrelated Wikipedia results
+        assertFalse(com.example.ai.PublicKnowledgeFallback.isEncyclopedicFactualQuery("मेरा पिछला सवाल क्या था?"))
+        assertFalse(com.example.ai.PublicKnowledgeFallback.isEncyclopedicFactualQuery("मैं कल क्या करूँ?"))
+        assertTrue(com.example.ai.PublicKnowledgeFallback.isEncyclopedicFactualQuery("Who is Albert Einstein?"))
+        assertTrue(com.example.ai.PublicKnowledgeFallback.isEncyclopedicFactualQuery("ताजमहल किसने बनवाया?"))
+
+        val unrelatedWikiJson = """
+            {"query":{"pages":{"1":{"title":"Random Film","extract":"Random Film is an unrelated 1999 drama movie with zero match."}}}}
+        """.trimIndent()
+        assertNull(
+            com.example.ai.PublicKnowledgeFallback.parseWikipediaExtractJson(
+                unrelatedWikiJson,
+                listOf("photosynthesis")
+            )
+        )
+    }
 }
+
 

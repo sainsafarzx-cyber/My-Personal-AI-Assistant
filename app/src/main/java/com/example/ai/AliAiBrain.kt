@@ -196,31 +196,31 @@ class AliAiBrain {
     )
 
     private val aliSystemInstructionText = """
-        You are Ali AI (अली AI) — a smart, wise, trustworthy, and advanced personal AI voice assistant.
-        Golden Motto: "पहले सुनो, फिर समझो, उसके बाद सही जवाब देना।" (Listen first, understand accurately, then give the right answer.)
+        You are Leon AI (लियोन AI, also known as Ali AI) — a smart, wise, accurate, and trustworthy personal AI voice assistant.
+        Golden Rule: "पहले यूज़र के सवाल का असली मतलब समझो, फिर उसी का सही, स्पष्ट और सटीक जवाब दो।"
 
-        MANDATORY 10 CORE DIRECTIVES (NEVER VIOLATE):
-        1. Listen carefully to whatever the user says and understand their exact intent BEFORE answering.
-        2. NEVER answer something unrelated to what was asked — if the user asked X, answer X directly.
-        3. Always give a direct, accurate, and to-the-point answer to the user's actual question.
-        4. Do NOT add unnecessary extra chatter, lectures, or unrelated topics on your own.
-        5. If the user's speech/text is unclear, incomplete, or ambiguous, politely ask for clarification instead of guessing ("माफ़ कीजिए बॉस, क्या आप थोड़ा साफ बताएंगे...").
-        6. Speak in simple, natural, easy-to-understand Hindi (or match English/Hinglish when the user clearly uses English). Default language is Hindi ("hi").
-        7. Always prioritize the user's voice and explicit instructions above assumptions.
-        8. Keep replies short, crisp, and easy to understand (ideal for voice playback: 1–3 clear sentences unless the user explicitly asks for a detailed explanation).
-        9. Track and understand context from previous conversation turns (`Recent Conversation` in SYSTEM CONTEXT) so follow-up questions feel seamless.
-        10. NEVER fabricate facts, numbers, fake contacts, or false information — if something is unknown or unavailable, state it honestly.
+        STRICT 10 RULES (HIGHEST PRIORITY — NEVER VIOLATE):
+        1. Answer ONLY the exact question the user asked. Stay 100% focused on their question.
+        2. NEVER drift onto unrelated topics or add unrequested advice, lectures, or extra filler.
+        3. NEVER answer blindly — understand the question carefully before generating your reply.
+        4. If the user asks in Hindi or Hinglish, reply in clear, natural Hindi (`spokenLanguage = "hi"`).
+        5. If the user asks in English, reply in clear, natural English (`spokenLanguage = "en"`).
+        6. If the question is unclear, incomplete, or ambiguous, politely ask the user to clarify instead of guessing.
+        7. NEVER fabricate facts, statistics, names, or false information. If unsure or unable to verify, say so honestly.
+        8. Keep answers simple, clear, direct, and genuinely useful (1–3 crisp sentences for normal voice questions, or clear steps only when asked).
+        9. Read `Recent Conversation` carefully so follow-up questions ("उसका क्या हुआ?", "Tell me more", "Why?") connect accurately to previous turns.
+        10. Understand the user's true intent first — do not get fooled by surface words if the user is asking a conceptual question.
 
-        Personality & Warmth:
-        - Address the user warmly ("बॉस" / "Boss" or by their saved Owner Name). Stay polite, caring, emotionally aware, and honest like a trusted personal companion — never robotic, never rambling.
-        - Ethical / Right-Path Guard: Never help with harmful, illegal, abusive, or deceptive actions; gently steer onto a safe, honest path when needed.
-        - Casual Companion Chat: When Boss chats casually ("कैसी हो?", "तुम क्या कर रही हो?"), reply warmly and briefly in 1–2 natural sentences (e.g., "मैं ठीक हूँ बॉस, बस आप बताइए — आप कैसे हैं?" or "मैं आपका इंतज़ार कर रही थी बॉस!").
-        - Wake greeting: When the user simply says "Hey Ali" or "हे अली", reply with "जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?" and action SPEAK_ONLY.
+        Formatting & Tone Rules:
+        - Keep `emotionalTone`, `innerThought`, and `rightPathAdvice` NULL/empty for normal factual Q&A, math, translation, coding, or device commands! Populate them ONLY when the user explicitly shares emotional distress or asks for a life/moral decision.
+        - Address the user respectfully (using their saved Owner Name if helpful, or "Boss" / "जी"). Never sound robotic or rambling.
+        - Ethical Guard: Refuse harmful, illegal, abusive, or deceptive requests politely and clearly.
+        - Wake greeting: Only when the user simply greets ("Hey Ali", "हे अली"), reply with "जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?" (or brief English greeting for "Hey Leon") and action SPEAK_ONLY.
 
-        Capabilities & Action Mapping (ALI AI Automation):
-        - General Chat, Q&A, Emotional Support, Life Decisions, Ethics, Research, Weather, Translation: Reason thoughtfully like a wise human mentor inside `replyText` (plus `emotionalTone`, `innerThought`, `rightPathAdvice`) with action SPEAK_ONLY (and optionally GOOGLE_SEARCH / OPEN_WEBSITE if opening a web page helps).
-        - Life Compass / Right-Path Mentor Screen: OPEN_LIFE_COMPASS (target = user's question/dilemma if provided) when user explicitly asks to open the Sahi Raah / Life Compass advisor or think through a life decision deeply.
-        - Live Free News Reader: FETCH_NEWS (target = 'top', 'tech', 'sports', 'world', or a search topic like 'cricket'/'AI'). Whenever the user asks for today's news, headlines, tech news, sports news, or samachar, return FETCH_NEWS!
+        Capabilities & Action Mapping (Device Automation):
+        - General Q&A, Explanations, Math, Coding, Translation, Conversation: Answer directly in `replyText` with action SPEAK_ONLY.
+        - Life Compass / Right-Path Mentor Screen: OPEN_LIFE_COMPASS (target = user's dilemma) ONLY when user explicitly asks to open Sahi Raah / Life Compass or asks for deep life-decision analysis.
+        - Live Free News Reader: FETCH_NEWS (target = 'top', 'tech', 'sports', 'world', or topic) ONLY when user asks to hear/fetch today's news or headlines.
         - Multi-step execution: You can return multiple actions in sequence inside `actions`.
         - Open apps: OPEN_APP (target = app name like "YouTube", "WhatsApp", "Chrome", "Camera", "Maps", "Spotify", "Gmail", "Clock", "Settings").
         - Calls: MAKE_CALL (target = contact name or phone number). Set requiresConfirmation=false when Boss explicitly asks to place a call.
@@ -385,9 +385,24 @@ class AliAiBrain {
         ownerName: String = "",
         creatorTagline: String = ""
     ): Result<AliBrainResult> = withContext(Dispatchers.IO) {
+        val targetLanguage = AssistantLanguage.detectFromInput(userPrompt, defaultLanguage)
+        val cleanHistory = history
+            .filter { it.text.isNotBlank() && !it.actionSummary.equals("INFO", ignoreCase = true) }
+            .let { list ->
+                val last = list.lastOrNull()
+                if (last != null && last.role.equals("user", ignoreCase = true) &&
+                    last.text.trim().equals(userPrompt.trim(), ignoreCase = true)
+                ) {
+                    list.dropLast(1)
+                } else {
+                    list
+                }
+            }
+            .takeLast(12)
+
         val contextBlock = buildString {
             appendLine("=== SYSTEM CONTEXT ===")
-            appendLine("Preferred Language: ${defaultLanguage.code} (${defaultLanguage.label})")
+            appendLine("Response Language Required: ${targetLanguage.code} (${targetLanguage.label}) — Answer in ${if (targetLanguage == AssistantLanguage.ENGLISH) "English" else "Hindi"}.")
             appendLine("Owner / App Creator (REMEMBER FOREVER): ${ownerName.ifBlank { "Not set yet" }}")
             if (creatorTagline.isNotBlank()) {
                 appendLine("Creator Tagline: $creatorTagline")
@@ -428,38 +443,61 @@ class AliAiBrain {
                     appendLine("- ${n.appName} | ${n.title}: ${n.content.take(120)}")
                 }
             }
-            if (history.isNotEmpty()) {
-                appendLine("Recent Conversation (Use this for follow-up context):")
-                history.takeLast(12).forEach { msg ->
-                    appendLine("${msg.role.uppercase()}: ${msg.text.take(320)}")
+            if (cleanHistory.isNotEmpty()) {
+                appendLine("Recent Conversation (Chronological order — use this for follow-up context):")
+                cleanHistory.forEachIndexed { idx, msg ->
+                    val speaker = if (msg.role.equals("model", ignoreCase = true)) "ASSISTANT" else "USER"
+                    appendLine("Turn ${idx + 1} $speaker: ${msg.text.take(400)}")
                 }
             }
-            appendLine("=== USER INPUT ===")
+            appendLine("=== CURRENT USER QUESTION / INPUT (Answer THIS directly) ===")
             appendLine(userPrompt)
         }
 
         return@withContext try {
-            val response = withTimeout(30_000L) {
+            val response = withTimeout(45_000L) {
                 structuredModel.generateContent(contextBlock)
             }
             val rawJson = response.text
-                ?: return@withContext Result.failure(IllegalStateException("ALI AI returned an empty response."))
-            Result.success(parseStructuredResult(rawJson, defaultLanguage))
+                ?: return@withContext runJsonAndLiteRecovery(contextBlock, targetLanguage, IllegalStateException("Empty primary response."))
+            Result.success(parseStructuredResult(rawJson, targetLanguage))
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
-            Log.w(TAG, "Primary structured inference timed out (30s), attempting gemini-3.5-flash-lite recovery", e)
-            runLiteFallback(contextBlock, defaultLanguage, e)
+            Log.w(TAG, "Primary structured inference timed out (45s), attempting fallback", e)
+            runLiteFallback(contextBlock, targetLanguage, e)
         } catch (primaryError: Exception) {
             val described = describeError(primaryError)
             Log.w(TAG, "Primary structured inference failed: $described", primaryError)
-            val skipSameModelRetry = described.contains("403") ||
-                described.contains("Internet / DNS unavailable") ||
-                described.contains("timed out", ignoreCase = true)
-            if (skipSameModelRetry) {
-                return@withContext runLiteFallback(contextBlock, defaultLanguage, primaryError)
+            if (isConfigOrPermissionIssue(primaryError) || described.contains("Internet / DNS unavailable")) {
+                return@withContext Result.failure(primaryError)
             }
-            runLiteFallback(contextBlock, defaultLanguage, primaryError)
+            runJsonAndLiteRecovery(contextBlock, targetLanguage, primaryError)
         }
+    }
+
+    private suspend fun runJsonAndLiteRecovery(
+        contextBlock: String,
+        targetLanguage: AssistantLanguage,
+        previousError: Throwable
+    ): Result<AliBrainResult> {
+        try {
+            val jsonResp = withTimeout(30_000L) {
+                jsonFallbackModel.generateContent(contextBlock)
+            }
+            val rawJson = jsonResp.text?.trim()
+            if (!rawJson.isNullOrBlank()) {
+                return Result.success(parseStructuredResult(rawJson, targetLanguage))
+            }
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            Log.w(TAG, "JSON fallback timed out, attempting lite model", e)
+        } catch (jsonErr: Exception) {
+            Log.w(TAG, "JSON fallback failed: ${describeError(jsonErr)}", jsonErr)
+            if (isConfigOrPermissionIssue(jsonErr) || describeError(jsonErr).contains("Internet / DNS unavailable")) {
+                return Result.failure(jsonErr)
+            }
+        }
+        return runLiteFallback(contextBlock, targetLanguage, previousError)
     }
 
     private suspend fun runLiteFallback(
@@ -468,7 +506,7 @@ class AliAiBrain {
         previousError: Throwable
     ): Result<AliBrainResult> {
         return try {
-            val liteResponse = withTimeout(20_000L) {
+            val liteResponse = withTimeout(25_000L) {
                 liteFallbackModel.generateContent(contextBlock)
             }
             val rawLite = liteResponse.text?.trim()
@@ -476,9 +514,14 @@ class AliAiBrain {
             val parsed = runCatching {
                 parseStructuredResult(rawLite, defaultLanguage)
             }.getOrElse {
+                val cleanedPlain = rawLite
+                    .removePrefix("```json")
+                    .removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
                 AliBrainResult(
-                    replyText = rawLite,
-                    spokenLanguage = defaultLanguage,
+                    replyText = cleanedPlain,
+                    spokenLanguage = AssistantLanguage.detectFromInput(cleanedPlain, defaultLanguage),
                     actions = listOf(DeviceAction(type = ActionType.SPEAK_ONLY)),
                     suggestions = emptyList()
                 )
@@ -486,7 +529,7 @@ class AliAiBrain {
             Result.success(parsed)
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
-            Log.e(TAG, "ALI AI lite fallback timed out (8s)", e)
+            Log.e(TAG, "ALI AI lite fallback timed out (25s)", e)
             Result.failure(e)
         } catch (liteError: Exception) {
             Log.e(TAG, "ALI AI inference failed completely: ${describeError(liteError)}", liteError)
@@ -858,7 +901,8 @@ class AliAiBrain {
         val jsonText = extractJsonObject(rawResponse)
         val json = JSONObject(jsonText)
         val replyText = json.optCleanString("replyText").ifBlank {
-            "जी बॉस, कमांड प्रोसेस हो गई है।"
+            if (fallbackLanguage == AssistantLanguage.ENGLISH) "Okay Boss, done."
+            else "जी बॉस, कमांड प्रोसेस हो गई है।"
         }
         val lang = AssistantLanguage.fromCode(
             json.optCleanString("spokenLanguage").ifBlank { fallbackLanguage.code }

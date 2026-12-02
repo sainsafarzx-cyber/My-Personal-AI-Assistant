@@ -111,7 +111,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         private const val RESTART_ALARM_REQUEST_CODE = 7099
 
         private val WAKE_WORD_REGEX = Regex(
-            pattern = "(?i)(hey\\s+ali|hi\\s+ali|ok\\s+ali|hello\\s+ali|हे\\s*अली|हाय\\s*अली|है\\s*अली|हलो\\s*अली|ओके\\s*अली|अली)"
+            pattern = "(?i)(hey\\s+(?:ali|leon)|hi\\s+(?:ali|leon)|ok\\s+(?:ali|leon)|hello\\s+(?:ali|leon)|हे\\s*(?:अली|लियोन)|हाय\\s*(?:अली|लियोन)|है\\s*(?:अली|लियोन)|हलो\\s*(?:अली|लियोन)|ओके\\s*(?:अली|लियोन)|अली|लियोन)"
         )
 
         fun startAlwaysReady(
@@ -1309,7 +1309,10 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             val lower = clean.lowercase(Locale.ROOT).trimEnd('.', '!', '?', '।')
             val snapshot = repository.loadBackgroundSnapshot()
             val prefs = snapshot.preferences
-            val lang = AssistantLanguage.fromCode(prefs.defaultLanguage)
+            val lang = AssistantLanguage.detectFromInput(
+                text = clean,
+                fallback = AssistantLanguage.fromCode(prefs.defaultLanguage)
+            )
             currentLanguage = lang
             speechSpeed = prefs.voiceSpeed.toFloat().coerceIn(0.5f, 2.0f)
             val lockedOrScreenOff = isScreenOffOrLocked()
@@ -1319,6 +1322,19 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             val matchedRoutine = snapshot.routines.firstOrNull { routine ->
                 routine.enabled && routine.triggerPhrase.isNotBlank() &&
                     lower.contains(routine.triggerPhrase.lowercase(Locale.ROOT))
+            }
+
+            if (matchedRoutine == null && LocalCommandRouter.isUnclearOrFragmentPrompt(clean)) {
+                val clarification = LocalCommandRouter.buildClarificationResult(lang, prefs.ownerName)
+                repository.addConversationMessage("user", clean, lang)
+                applyAutonomousBrainResult(
+                    brainResult = clarification,
+                    lang = lang,
+                    locked = lockedOrScreenOff,
+                    canWriteSettings = telemetry.writeSettingsGranted,
+                    memories = snapshot.memories
+                )
+                return@launch
             }
 
             // 1. Check instant local command router first (zero latency, works offline & when screen is off!)
@@ -1407,13 +1423,18 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     )
                 } else {
                     val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
-                    val failText = when {
-                        configIssue ->
-                            "बॉस, आपकी आवाज़ मिल गई! इस बिल्ड में Cloud AI कॉन्फ़िग नहीं जुड़ा है, लेकिन 'गाना बजाओ', 'टॉर्च ऑन', 'कॉल लगाओ', 'समय बताओ', 'ताज़ा न्यूज़', 'वॉल्यूम बढ़ाओ' और 'बैटरी बताओ' जैसे सभी कमांड तुरंत चल रहे हैं!"
-                        !telemetry.internetConnected ->
-                            "बॉस, अभी इंटरनेट बंद है। ऑफ़लाइन में भी 'गाना बजाओ', 'टॉर्च ऑन', 'कॉल लगाओ', 'वॉल्यूम बढ़ाओ' या 'बैटरी बताओ' बोल सकते हैं।"
-                        else ->
-                            "बॉस, क्लाउड AI से अभी जवाब नहीं मिल पाया। लेकिन 'गाना बजाओ', 'टॉर्च ऑन', 'कॉल लगाओ', 'वॉल्यूम बढ़ाओ' और 'बैटरी बताओ' अभी भी तैयार हैं।"
+                    val failText = if (lang == AssistantLanguage.ENGLISH) {
+                        when {
+                            configIssue -> "Cloud AI is not authorized in this build yet."
+                            !telemetry.internetConnected -> "Your internet is off right now, so I couldn't look up that question. Please connect and ask again."
+                            else -> "I couldn't reach the AI server right now. Could you please try asking again?"
+                        }
+                    } else {
+                        when {
+                            configIssue -> "बॉस, इस बिल्ड में Cloud AI कॉन्फ़िग सेट नहीं है।"
+                            !telemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है, इसलिए आपके सवाल का सही जवाब नहीं खोज पाया। कृपया इंटरनेट चालू करके दोबारा पूछिए।"
+                            else -> "बॉस, अभी AI सर्वर से सही जवाब नहीं मिल पाया — कृपया दोबारा पूछिए या नेटवर्क जांचें।"
+                        }
                     }
                     repository.addConversationMessage(
                         role = "model",
@@ -1421,13 +1442,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         language = lang,
                         actionSummary = "INFO"
                     )
-                    val spokenError = when {
-                        configIssue -> "बॉस, इस बिल्ड में क्लाउड AI सेट नहीं है — लेकिन कॉलिंग, म्यूजिक, न्यूज़, टॉर्च और वॉल्यूम बिना रुकावट चल रहे हैं।"
-                        !telemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है — लेकिन कॉलिंग, म्यूजिक, टॉर्च और वॉल्यूम ऑफ़लाइन भी चल रहे हैं।"
-                        else -> "बॉस, क्लाउड AI सर्वर से अभी जवाब नहीं मिला — लेकिन कॉलिंग, म्यूजिक, टॉर्च और वॉल्यूम तैयार हैं।"
-                    }
                     withContext(Dispatchers.Main) {
-                        speakText(spokenError, AssistantLanguage.HINDI)
+                        speakText(failText, lang)
                     }
                 }
             }

@@ -608,7 +608,10 @@ class LeonViewModel(
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val prefs = currentPreferences()
-            val lang = AssistantLanguage.fromCode(prefs.defaultLanguage)
+            val lang = AssistantLanguage.detectFromInput(
+                text = clean,
+                fallback = AssistantLanguage.fromCode(prefs.defaultLanguage)
+            )
             val currentNotifications = NotificationBridge.notifications.value
             val currentTaskList = currentTasks()
             val currentMemoryList = currentMemories()
@@ -618,6 +621,14 @@ class LeonViewModel(
 
             // Instant local path using cached telemetry (0ms IPC lag!)
             if (!skipRoutineMatch) {
+                if (LocalCommandRouter.isUnclearOrFragmentPrompt(clean)) {
+                    val clarification = LocalCommandRouter.buildClarificationResult(lang, prefs.ownerName)
+                    withContext(Dispatchers.IO) {
+                        repository.addConversationMessage("user", clean, lang)
+                    }
+                    applyBrainResult(clarification, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
+                    return@launch
+                }
                 val fastResult = LocalCommandRouter.tryFastPath(
                     rawPrompt = clean,
                     defaultLanguage = lang,
@@ -692,13 +703,24 @@ class LeonViewModel(
                         val msg = AliAiBrain.describeError(err)
                         val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
                         _statusBanner.value = msg
-                        val failText = when {
-                            configIssue ->
-                                "बॉस, आपकी आवाज़ व कमांड मिल गया! इस ऐप बिल्ड में Cloud AI (Firebase) कॉन्फ़िग नहीं जुड़ा है, इसलिए केवल बहुत गहन AI सवाल अभी नहीं खुल रहे — लेकिन मैं कॉलिंग, गाना बजाने, टॉर्च, ब्राइटनेस, वॉल्यूम, समय/तारीख, ताज़ा न्यूज़, मेमोरी और फोन के सभी कमांड तुरंत कर सकता हूँ!"
-                            !latestTelemetry.internetConnected ->
-                                "बॉस, अभी फ़ोन का इंटरनेट बंद है। ऑफ़लाइन में भी आप 'गाना बजाओ', 'टॉर्च ऑन', 'समय बताओ', 'वॉल्यूम बढ़ाओ', 'बैटरी बताओ' या 'कॉल लगाओ' बोल सकते हैं।"
-                            else ->
-                                "बॉस, अभी क्लाउड AI सर्वर से जवाब नहीं मिल पाया। आप 'गाना बजाओ', 'टॉर्च ऑन', 'ताज़ा न्यूज़', 'वॉल्यूम बढ़ाओ', 'बैटरी बताओ' या 'YouTube खोलो' बोल सकते हैं।"
+                        val failText = if (lang == AssistantLanguage.ENGLISH) {
+                            when {
+                                configIssue ->
+                                    "Cloud AI is not authorized in this build yet, so I couldn't answer that question accurately. Please check Firebase App Check configuration."
+                                !latestTelemetry.internetConnected ->
+                                    "Your phone's internet is currently off, so I couldn't look up the answer to your question. Please connect to the internet and ask again."
+                                else ->
+                                    "I couldn't get an accurate answer from the AI server right now. Could you please check your connection or ask your question again?"
+                            }
+                        } else {
+                            when {
+                                configIssue ->
+                                    "बॉस, इस बिल्ड में Cloud AI की अनुमति सेट नहीं है, इसलिए अभी इस सवाल का सही जवाब नहीं मिल पाया।"
+                                !latestTelemetry.internetConnected ->
+                                    "बॉस, अभी इंटरनेट बंद है, इसलिए आपके सवाल का सही जवाब नहीं खोज पाया। कृपया इंटरनेट चालू करके दोबारा पूछिए।"
+                                else ->
+                                    "बॉस, अभी AI सर्वर से सही जवाब नहीं मिल पाया — कृपया अपना सवाल थोड़ा साफ़ करके दोबारा पूछिए या नेटवर्क जांचें।"
+                            }
                         }
                         repository.addConversationMessage(
                             role = "model",
@@ -707,17 +729,22 @@ class LeonViewModel(
                             actionSummary = "INFO"
                         )
                         if (speakResponse && _voiceRepliesEnabled.value) {
-                            val spokenNotice = when {
-                                configIssue ->
-                                    "बॉस, इस बिल्ड में क्लाउड AI सेट नहीं है — लेकिन कॉलिंग, म्यूजिक, न्यूज़, टॉर्च, समय और फ़ोन के सभी कमांड तैयार हैं।"
-                                !latestTelemetry.internetConnected ->
-                                    "बॉस, अभी इंटरनेट बंद है — लेकिन ऑफ़लाइन कमांड तैयार हैं।"
-                                else ->
-                                    "बॉस, क्लाउड AI से अभी संपर्क नहीं हो पाया — लेकिन बाकी कमांड तैयार हैं।"
+                            val spokenNotice = if (lang == AssistantLanguage.ENGLISH) {
+                                when {
+                                    configIssue -> "Cloud AI is not configured in this build."
+                                    !latestTelemetry.internetConnected -> "Your internet is off right now. Please connect and ask again."
+                                    else -> "I couldn't reach the AI server right now. Please try asking again."
+                                }
+                            } else {
+                                when {
+                                    configIssue -> "बॉस, इस बिल्ड में क्लाउड AI की अनुमति सेट नहीं है।"
+                                    !latestTelemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है — कृपया इंटरनेट चालू करके दोबारा पूछिए।"
+                                    else -> "बॉस, अभी AI सर्वर से जवाब नहीं मिला — कृपया दोबारा पूछिए।"
+                                }
                             }
                             speakOutLoud(
                                 spokenNotice,
-                                AssistantLanguage.HINDI,
+                                lang,
                                 prefs.voiceSpeed.toFloat()
                             )
                         } else {

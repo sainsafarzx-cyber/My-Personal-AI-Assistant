@@ -32,7 +32,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,7 +41,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,37 +49,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BatteryFull
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.ImageSearch
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Newspaper
-import androidx.compose.material.icons.rounded.PhoneInTalk
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -89,7 +69,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -113,8 +92,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -122,6 +103,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -154,11 +137,6 @@ import kotlin.math.sqrt
 @Composable
 fun HudDashboardScreen(
     viewModel: LeonViewModel,
-    onOpenNews: () -> Unit = {},
-    onOpenOfflineVision: () -> Unit = {},
-    onOpenSocialPoster: () -> Unit = {},
-    onOpenLifeCompass: () -> Unit = {},
-    onOpenCallAssistant: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -167,8 +145,6 @@ fun HudDashboardScreen(
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val alwaysReadyRunning by viewModel.alwaysReadyRunning.collectAsStateWithLifecycle()
     val continuousConversationActive by viewModel.continuousConversationActive.collectAsStateWithLifecycle()
-    val musicPlaying by viewModel.musicPlaying.collectAsStateWithLifecycle()
-    val voiceRepliesEnabled by viewModel.voiceRepliesEnabled.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
@@ -177,12 +153,10 @@ fun HudDashboardScreen(
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val pendingMemoryProposal by viewModel.pendingMemoryProposal.collectAsStateWithLifecycle()
     val latestHumanReflection by viewModel.latestHumanReflection.collectAsStateWithLifecycle()
-    val callReceptionistState by viewModel.callReceptionistState.collectAsStateWithLifecycle()
 
     val prefs = (prefsState as? UiState.Success)?.data
     val ownerName = prefs?.ownerName.orEmpty().trim()
 
-    val listState = rememberLazyListState()
     var pendingPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val preferredLocaleTag = prefs?.let { AssistantLanguage.fromCode(it.defaultLanguage).localeTag } ?: "hi-IN"
@@ -376,6 +350,8 @@ fun HudDashboardScreen(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, latestPreferredLocaleTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
                 if (effectiveOffline || !latestInternetConnected) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -598,17 +574,46 @@ fun HudDashboardScreen(
     }
 
     val messages = (conversationsState as? UiState.Success)?.data ?: emptyList()
-    val lastMessageId = messages.lastOrNull()?.id
-    var isChatDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    val latestModelMessage = messages.lastOrNull { it.role != "user" }
+    var showActiveReply by rememberSaveable { mutableStateOf(false) }
+    var dismissedReplyId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    BackHandler(enabled = isChatDrawerOpen) {
-        isChatDrawerOpen = false
+    LaunchedEffect(isThinking, latestModelMessage?.id) {
+        if (isThinking) {
+            showActiveReply = true
+        } else if (latestModelMessage != null &&
+            showActiveReply &&
+            dismissedReplyId == latestModelMessage.id
+        ) {
+            showActiveReply = false
+        }
     }
 
-    LaunchedEffect(lastMessageId, isThinking, isChatDrawerOpen) {
-        if (isChatDrawerOpen && messages.isNotEmpty()) {
-            val targetIdx = if (isThinking) messages.size else messages.lastIndex
-            listState.animateScrollToItem(targetIdx)
+    val startOrToggleVoiceOrb: () -> Unit = {
+        if (continuousConversationActive || isFgListening) {
+            destroyFgRecognizer()
+            viewModel.stopVoiceConversation()
+        } else {
+            if (isSpeaking) {
+                viewModel.stopSpeaking()
+            }
+            val micGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val missingPerms = LeonRuntimePrefs.getMissingCorePermissions(context)
+            val shouldAskOnce = !micGranted ||
+                (!LeonRuntimePrefs.isOneTimePermissionsAsked(context) && missingPerms.isNotEmpty())
+            if (shouldAskOnce) {
+                LeonRuntimePrefs.setOneTimePermissionsAsked(context, true)
+                oneTimeBatchPermLauncher.launch(
+                    if (missingPerms.isNotEmpty()) missingPerms else arrayOf(Manifest.permission.RECORD_AUDIO)
+                )
+            } else {
+                showActiveReply = true
+                viewModel.startPersistentVoiceConversation()
+                startVoiceCapture()
+            }
         }
     }
 
@@ -626,277 +631,111 @@ fun HudDashboardScreen(
         ) {
             Spacer(modifier = Modifier.height(6.dp))
 
-            TelemetryRibbon(
-                telemetry = telemetry,
-                musicPlaying = musicPlaying,
-                voiceRepliesEnabled = voiceRepliesEnabled,
-                isSpeaking = isSpeaking,
-                onVoiceToggle = {
-                    if (isSpeaking) viewModel.stopSpeaking() else viewModel.toggleVoiceReplies()
-                },
-                onToggleInternet = {
-                    viewModel.openDeviceShortcut(
-                        com.example.data.ActionType.TOGGLE_INTERNET,
-                        payload = if (telemetry.internetConnected) "off" else "on"
-                    )
-                },
-                onOpenNews = onOpenNews,
-                onOpenOfflineVision = onOpenOfflineVision,
-                onOpenSocialPoster = onOpenSocialPoster,
-                onOpenLifeCompass = onOpenLifeCompass,
-                callReceptionistActive = callReceptionistState.config.enabled,
-                onOpenCallAssistant = onOpenCallAssistant,
-                onMusicToggle = { viewModel.toggleMusic() }
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                LeonOrbHeader(
+                    orbState = if (isSpeaking) VoiceOrbState.SPEAKING else orbState,
+                    isThinking = isThinking,
+                    compactMode = false,
+                    partialTranscript = partialTranscript,
+                    alwaysReadyRunning = alwaysReadyRunning,
+                    continuousConversationActive = continuousConversationActive,
+                    ownerName = ownerName,
+                    onOrbClick = startOrToggleVoiceOrb,
+                    modifier = Modifier.fillMaxSize()
+                )
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            val startOrToggleVoiceOrb: () -> Unit = {
-                if (continuousConversationActive || isFgListening) {
-                    destroyFgRecognizer()
-                    viewModel.stopVoiceConversation()
-                } else {
-                    if (isSpeaking) {
-                        viewModel.stopSpeaking()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    AnimatedVisibility(visible = pendingConfirmation != null) {
+                        pendingConfirmation?.let { pending ->
+                            PendingConfirmationCard(
+                                pending = pending,
+                                onConfirm = { viewModel.confirmPendingAction() },
+                                onCancel = { viewModel.cancelPendingAction() }
+                            )
+                        }
                     }
-                    val micGranted = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    val missingPerms = LeonRuntimePrefs.getMissingCorePermissions(context)
-                    val shouldAskOnce = !micGranted ||
-                        (!LeonRuntimePrefs.isOneTimePermissionsAsked(context) && missingPerms.isNotEmpty())
-                    if (shouldAskOnce) {
-                        LeonRuntimePrefs.setOneTimePermissionsAsked(context, true)
-                        oneTimeBatchPermLauncher.launch(
-                            if (missingPerms.isNotEmpty()) missingPerms else arrayOf(Manifest.permission.RECORD_AUDIO)
-                        )
-                    } else {
-                        viewModel.startPersistentVoiceConversation()
-                        startVoiceCapture()
+
+                    AnimatedVisibility(visible = pendingMemoryProposal != null) {
+                        pendingMemoryProposal?.let { proposal ->
+                            MemoryProposalCard(
+                                proposal = proposal,
+                                onApprove = { viewModel.approveMemoryProposal() },
+                                onDismiss = { viewModel.dismissMemoryProposal() }
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = latestHumanReflection != null) {
+                        latestHumanReflection?.let { reflection ->
+                            HumanReflectionInsightCard(
+                                reflection = reflection,
+                                onOpenCompass = {
+                                    viewModel.openLifeCompassWithSeed(reflection.sourceQuery)
+                                },
+                                onDismiss = { viewModel.dismissHumanReflection() }
+                            )
+                        }
                     }
                 }
             }
 
-            if (!isChatDrawerOpen) {
+            AnimatedVisibility(
+                visible = showActiveReply && (isThinking || (latestModelMessage != null && latestModelMessage.id != dismissedReplyId))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
+                        .padding(top = 6.dp)
                 ) {
-                    LeonOrbHeader(
-                        orbState = if (isSpeaking) VoiceOrbState.SPEAKING else orbState,
-                        isThinking = isThinking,
-                        compactMode = false,
-                        partialTranscript = partialTranscript,
-                        alwaysReadyRunning = alwaysReadyRunning,
-                        continuousConversationActive = continuousConversationActive,
-                        ownerName = ownerName,
-                        onOrbClick = startOrToggleVoiceOrb,
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        AnimatedVisibility(visible = pendingConfirmation != null) {
-                            pendingConfirmation?.let { pending ->
-                                PendingConfirmationCard(
-                                    pending = pending,
-                                    onConfirm = { viewModel.confirmPendingAction() },
-                                    onCancel = { viewModel.cancelPendingAction() }
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(visible = pendingMemoryProposal != null) {
-                            pendingMemoryProposal?.let { proposal ->
-                                MemoryProposalCard(
-                                    proposal = proposal,
-                                    onApprove = { viewModel.approveMemoryProposal() },
-                                    onDismiss = { viewModel.dismissMemoryProposal() }
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(visible = latestHumanReflection != null) {
-                            latestHumanReflection?.let { reflection ->
-                                HumanReflectionInsightCard(
-                                    reflection = reflection,
-                                    onOpenCompass = {
-                                        viewModel.openLifeCompassWithSeed(reflection.sourceQuery)
-                                    },
-                                    onDismiss = { viewModel.dismissHumanReflection() }
-                                )
-                            }
-                        }
-                    }
-
-                    CornerChatToggleButton(
-                        messageCount = messages.size,
-                        isOpen = false,
-                        onClick = { isChatDrawerOpen = true },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(12.dp)
-                    )
-                }
-            } else {
-                Surface(
-                    color = HudSurface.copy(alpha = 0.56f),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.42f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("chat_drawer_panel")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        LeonOrbHeader(
-                            orbState = if (isSpeaking) VoiceOrbState.SPEAKING else orbState,
-                            isThinking = isThinking,
-                            compactMode = true,
-                            partialTranscript = partialTranscript,
-                            alwaysReadyRunning = alwaysReadyRunning,
-                            continuousConversationActive = continuousConversationActive,
-                            ownerName = ownerName,
-                            onOrbClick = startOrToggleVoiceOrb,
-                            trailingContent = {
-                                CornerChatToggleButton(
-                                    messageCount = messages.size,
-                                    isOpen = true,
-                                    onClick = { isChatDrawerOpen = false }
-                                )
-                            }
-                        )
-
-                        Spacer(modifier = Modifier.height(2.dp))
-
-                        AnimatedVisibility(visible = pendingConfirmation != null) {
-                            pendingConfirmation?.let { pending ->
-                                PendingConfirmationCard(
-                                    pending = pending,
-                                    onConfirm = { viewModel.confirmPendingAction() },
-                                    onCancel = { viewModel.cancelPendingAction() }
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(visible = pendingMemoryProposal != null) {
-                            pendingMemoryProposal?.let { proposal ->
-                                MemoryProposalCard(
-                                    proposal = proposal,
-                                    onApprove = { viewModel.approveMemoryProposal() },
-                                    onDismiss = { viewModel.dismissMemoryProposal() }
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            when (conversationsState) {
-                                is UiState.Loading -> {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                                            EmptyLeonWelcomeCard(
-                                                ownerName = ownerName,
-                                                onWakePhraseClick = { viewModel.submitPrompt("Hey Ali") }
-                                            )
-                                        }
-                                    }
+                    if (isThinking) {
+                        AliThinkingBubble(onCancelClick = { viewModel.cancelActiveRequest() })
+                    } else if (latestModelMessage != null) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            ConversationBubble(
+                                message = latestModelMessage,
+                                onSpeakClick = {
+                                    viewModel.speakMessage(latestModelMessage.text, latestModelMessage.language)
                                 }
-
-                                is UiState.Error -> {
-                                    val err = (conversationsState as UiState.Error).message
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(16.dp),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = err,
-                                            color = MaterialTheme.colorScheme.error,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.padding(14.dp)
-                                        )
-                                    }
-                                }
-
-                                is UiState.Success -> {
-                                    if (messages.isEmpty() && !isThinking) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) {
-                                            Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                                                EmptyLeonWelcomeCard(
-                                                    ownerName = ownerName,
-                                                    onWakePhraseClick = { viewModel.submitPrompt("Hey Ali") }
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        LazyColumn(
-                                            state = listState,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            contentPadding = PaddingValues(vertical = 4.dp),
-                                            modifier = Modifier.fillMaxSize()
-                                        ) {
-                                            items(
-                                                items = messages,
-                                                key = { it.id },
-                                                contentType = { "chat_msg" }
-                                            ) { msg ->
-                                                ConversationBubble(
-                                                    message = msg,
-                                                    onSpeakClick = { viewModel.speakMessage(msg.text, msg.language) }
-                                                )
-                                            }
-                                            if (isThinking) {
-                                                item(
-                                                    key = "ali_thinking_indicator",
-                                                    contentType = "thinking"
-                                                ) {
-                                                    AliThinkingBubble(
-                                                        onCancelClick = { viewModel.cancelActiveRequest() }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            )
+                            IconButton(
+                                onClick = {
+                                    dismissedReplyId = latestModelMessage.id
+                                    showActiveReply = false
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(48.dp)
+                                    .testTag("hud_reply_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss reply",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Smart suggestions strip on main HUD (collapsed chat) so open chat drawer stays spacious
-            if (!isChatDrawerOpen) {
-                SuggestionsStrip(
-                    suggestions = suggestions,
-                    onSuggestionClick = {
-                        isChatDrawerOpen = true
-                        viewModel.submitPrompt(it)
-                    }
-                )
-            } else {
-                Spacer(modifier = Modifier.height(6.dp))
-            }
+            SuggestionsStrip(
+                suggestions = suggestions,
+                onSuggestionClick = {
+                    showActiveReply = true
+                    dismissedReplyId = null
+                    viewModel.submitPrompt(it)
+                }
+            )
 
             // Isolated Command Input Dock so keystrokes never recompose the chat list or orb
             CommandInputDock(
@@ -909,7 +748,8 @@ fun HudDashboardScreen(
                 },
                 onConsumePhoto = { pendingPhotoBitmap = null },
                 onSubmitText = { text, bitmap ->
-                    isChatDrawerOpen = true
+                    showActiveReply = true
+                    dismissedReplyId = null
                     if (bitmap != null) {
                         viewModel.analyzePhoto(bitmap, text)
                     } else {
@@ -1067,347 +907,6 @@ private fun CommandInputDock(
 }
 
 @Composable
-private fun TelemetryRibbon(
-    telemetry: DeviceTelemetry,
-    musicPlaying: Boolean,
-    voiceRepliesEnabled: Boolean,
-    isSpeaking: Boolean,
-    onVoiceToggle: () -> Unit,
-    onToggleInternet: () -> Unit,
-    onOpenNews: () -> Unit,
-    onOpenOfflineVision: () -> Unit,
-    onOpenSocialPoster: () -> Unit,
-    onOpenLifeCompass: () -> Unit,
-    callReceptionistActive: Boolean,
-    onOpenCallAssistant: () -> Unit,
-    onMusicToggle: () -> Unit
-) {
-    Surface(
-        color = HudSurface.copy(alpha = 0.68f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.40f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                TelemetryChip(
-                    icon = Icons.Rounded.BatteryFull,
-                    label = "${telemetry.batteryPercent}%",
-                    active = true
-                )
-                Surface(
-                    onClick = onToggleInternet,
-                    color = if (telemetry.internetConnected) ArcCyan.copy(alpha = 0.14f) else HudSurfaceElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (telemetry.internetConnected) ArcCyan.copy(alpha = 0.6f) else HudBorder
-                    ),
-                    modifier = Modifier.testTag("hud_internet_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Wifi,
-                            contentDescription = "Toggle Internet ON or OFF",
-                            tint = if (telemetry.internetConnected) ArcCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (telemetry.internetConnected) "Net ON" else "Net OFF",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (telemetry.internetConnected) ArcCyan else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenOfflineVision,
-                    color = EmeraldTelemetry.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, EmeraldTelemetry.copy(alpha = 0.65f)),
-                    modifier = Modifier.testTag("hud_offline_vision_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RemoveRedEye,
-                            contentDescription = "Open Offline Camera Object Vision",
-                            tint = EmeraldTelemetry,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Eye AI",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldTelemetry,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenSocialPoster,
-                    color = NeuralViolet.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.65f)),
-                    modifier = Modifier.testTag("hud_social_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Open Social Story & Video Auto-Poster",
-                            tint = ArcCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Social",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ArcCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenLifeCompass,
-                    color = EmeraldTelemetry.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, EmeraldTelemetry.copy(alpha = 0.65f)),
-                    modifier = Modifier.testTag("hud_compass_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Explore,
-                            contentDescription = "Open Sahi Raah Life Compass",
-                            tint = EmeraldTelemetry,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Sahi Raah",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldTelemetry,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenCallAssistant,
-                    color = if (callReceptionistActive) EmeraldTelemetry.copy(alpha = 0.16f) else ArcCyan.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (callReceptionistActive) EmeraldTelemetry.copy(alpha = 0.75f) else ArcCyan.copy(alpha = 0.65f)
-                    ),
-                    modifier = Modifier.testTag("hud_call_assistant_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PhoneInTalk,
-                            contentDescription = "Open AI Call Receptionist",
-                            tint = if (callReceptionistActive) EmeraldTelemetry else ArcCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (callReceptionistActive) "Call AI ON" else "Call AI",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (callReceptionistActive) EmeraldTelemetry else ArcCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                TelemetryChip(
-                    icon = Icons.Rounded.Bluetooth,
-                    label = if (telemetry.bluetoothEnabled) "BT" else "Off",
-                    active = telemetry.bluetoothEnabled
-                )
-                if (telemetry.flashlightOn) {
-                    TelemetryChip(
-                        icon = Icons.Rounded.FlashlightOn,
-                        label = "Torch",
-                        active = true
-                    )
-                }
-                Surface(
-                    onClick = onVoiceToggle,
-                    color = if (voiceRepliesEnabled) ArcCyan.copy(alpha = 0.16f) else HudSurfaceElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (voiceRepliesEnabled) ArcCyan else HudBorder),
-                    modifier = Modifier.testTag("hud_voice_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (voiceRepliesEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                            contentDescription = if (voiceRepliesEnabled) "Voice replies ON" else "Voice replies muted",
-                            tint = if (voiceRepliesEnabled) ArcCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (isSpeaking) "Speaking" else if (voiceRepliesEnabled) "Voice" else "Muted",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (voiceRepliesEnabled) ArcCyan else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenNews,
-                    color = HudSurfaceElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.55f)),
-                    modifier = Modifier.testTag("hud_news_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Newspaper,
-                            contentDescription = "Open Live News Hub",
-                            tint = ArcCyan,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "News",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ArcCyan
-                        )
-                    }
-                }
-                if (musicPlaying) {
-                    Surface(
-                        onClick = onMusicToggle,
-                        color = EmeraldTelemetry.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, EmeraldTelemetry),
-                        modifier = Modifier.testTag("hud_music_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = "Music playing — tap to pause",
-                                tint = EmeraldTelemetry,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Music",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldTelemetry
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TelemetryChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (active) ArcCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun CornerChatToggleButton(
-    messageCount: Int,
-    isOpen: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = DeepObsidian.copy(alpha = 0.88f),
-        border = BorderStroke(1.5.dp, NeuralViolet.copy(alpha = 0.78f)),
-        modifier = modifier
-            .size(48.dp)
-            .testTag("hud_chat_corner_toggle")
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Icon(
-                imageVector = if (isOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.Forum,
-                contentDescription = if (isOpen) "Hide Chat into Corner" else "Open Chat Panel",
-                tint = ArcCyan,
-                modifier = Modifier.size(22.dp)
-            )
-            if (!isOpen && messageCount > 0) {
-                Surface(
-                    shape = CircleShape,
-                    color = EmeraldTelemetry,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                ) {
-                    Text(
-                        text = if (messageCount > 9) "9+" else "$messageCount",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = DeepObsidian,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun LeonOrbHeader(
     orbState: VoiceOrbState,
     isThinking: Boolean,
@@ -1473,8 +972,8 @@ private fun LeonOrbHeader(
             ) {
                 val tightHeight = maxHeight < 175.dp
                 Image(
-                    painter = painterResource(id = R.drawable.img_ali_pretty_girl_1796083189883),
-                    contentDescription = "ALI AI Companion Portrait",
+                    painter = painterResource(id = R.drawable.img_leon_home_profile_1796169266584),
+                    contentDescription = "ALI AI Futuristic Profile Artwork",
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
                     modifier = Modifier.fillMaxSize()
@@ -1486,26 +985,38 @@ private fun LeonOrbHeader(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    DeepObsidian.copy(alpha = 0.56f),
+                                    DeepObsidian.copy(alpha = 0.22f),
                                     Color.Transparent,
-                                    DeepObsidian.copy(alpha = 0.90f)
+                                    Color.Transparent,
+                                    DeepObsidian.copy(alpha = 0.88f)
                                 )
                             )
                         )
                 )
 
-                // Top header bar: ALI AI branding
+                // Top header bar: ALI AI branding with verified badge
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(horizontal = 14.dp, vertical = if (tightHeight) 6.dp else 10.dp)
                 ) {
-                    Text(
-                        text = "ALI AI",
-                        style = if (tightHeight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                        color = ArcCyan,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "ALI AI",
+                            style = if (tightHeight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            color = ArcCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Verified AI Profile",
+                            tint = ArcCyan,
+                            modifier = Modifier.size(if (tightHeight) 16.dp else 20.dp)
+                        )
+                    }
                     if (ownerName.isNotBlank() && !tightHeight) {
                         Text(
                             text = "CREATOR: $ownerName",
@@ -1519,7 +1030,7 @@ private fun LeonOrbHeader(
                     }
                 }
 
-                // Bottom-center glowing Voice Orb & status over hero portrait
+                // Bottom-center glowing Voice Orb, status & tagline over hero profile scene
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1533,7 +1044,7 @@ private fun LeonOrbHeader(
                     verticalArrangement = Arrangement.spacedBy(if (tightHeight) 2.dp else 4.dp)
                 ) {
                     VoiceOrbButton(
-                        orbSize = if (tightHeight) 56.dp else 76.dp,
+                        orbSize = if (tightHeight) 68.dp else 104.dp,
                         rotationAngle = rotationState.value,
                         pulseScale = pulseState.value,
                         continuousConversationActive = continuousConversationActive,
@@ -1550,6 +1061,15 @@ private fun LeonOrbHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!tightHeight) {
+                        Text(
+                            text = "DREAM BIG | THINK SMART  •  BE UNIQUE, BE YOURSELF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ArcCyan.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (partialTranscript.isNotBlank() && !tightHeight) {
                         Text(
                             text = "\"$partialTranscript\"",
@@ -1579,7 +1099,7 @@ private fun LeonOrbHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_ali_pretty_girl_1796083189883),
+                painter = painterResource(id = R.drawable.img_leon_home_profile_1796169266584),
                 contentDescription = "ALI AI Companion Portrait",
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
@@ -1653,15 +1173,19 @@ private fun VoiceOrbButton(
     val ringGradient = remember(continuousConversationActive) {
         Brush.sweepGradient(
             colors = if (continuousConversationActive) {
-                listOf(EmeraldTelemetry, ArcCyan, EmeraldTelemetry)
+                listOf(EmeraldTelemetry, ArcCyan, Color(0xFF64FFDA), EmeraldTelemetry)
             } else {
                 listOf(ArcCyan, NeuralViolet, Color(0xFFE040FB), ArcCyan)
             }
         )
     }
+    val accessibilityLabel = if (continuousConversationActive) {
+        "Stop continuous voice conversation"
+    } else {
+        "Start ALI AI Voice Command"
+    }
 
     Box(
-        contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(orbSize)
             .clip(CircleShape)
@@ -1669,7 +1193,7 @@ private fun VoiceOrbButton(
                 brush = Brush.radialGradient(
                     colors = listOf(
                         if (continuousConversationActive) Color(0xFF0E2C28) else Color(0xFF1D1344),
-                        DeepObsidian.copy(alpha = 0.94f)
+                        DeepObsidian.copy(alpha = 0.96f)
                     )
                 ),
                 shape = CircleShape
@@ -1680,60 +1204,157 @@ private fun VoiceOrbButton(
                 shape = CircleShape
             )
             .clickable(onClick = onOrbClick)
+            .semantics { contentDescription = accessibilityLabel }
             .drawWithCache {
-                val glowColor = if (continuousConversationActive) EmeraldTelemetry else NeuralViolet
-                val radialBrush = Brush.radialGradient(
+                val primaryColor = if (continuousConversationActive) EmeraldTelemetry else ArcCyan
+                val secondaryColor = if (continuousConversationActive) ArcCyan else Color(0xFFE040FB)
+                val tertiaryColor = if (continuousConversationActive) Color(0xFF64FFDA) else NeuralViolet
+
+                val outerGlowBrush = Brush.radialGradient(
                     colors = listOf(
-                        glowColor.copy(alpha = 0.42f),
-                        ArcCyan.copy(alpha = 0.16f),
+                        tertiaryColor.copy(alpha = 0.48f),
+                        primaryColor.copy(alpha = 0.22f),
                         Color.Transparent
                     )
                 )
-                val arcStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                val innerStroke = Stroke(width = 1.25.dp.toPx())
+                val coreGlowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.92f),
+                        primaryColor.copy(alpha = 0.85f),
+                        secondaryColor.copy(alpha = 0.45f),
+                        Color.Transparent
+                    ),
+                    radius = (size.minDimension / 2f) * 0.36f
+                )
+
+                val outerArcStroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                val midArcStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                val innerArcStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                val dashedStroke = Stroke(
+                    width = 1.5.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 12f), 0f)
+                )
+
                 val centerOffset = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = (size.minDimension / 2f) * 0.86f
+                val baseRadius = (size.minDimension / 2f) * 0.88f
+
+                val outerArcOffset = Offset(centerOffset.x - baseRadius * 0.88f, centerOffset.y - baseRadius * 0.88f)
+                val outerArcSize = Size(baseRadius * 1.76f, baseRadius * 1.76f)
+
+                val midRadius = baseRadius * 0.68f
+                val midArcOffset = Offset(centerOffset.x - midRadius, centerOffset.y - midRadius)
+                val midArcSize = Size(midRadius * 2f, midRadius * 2f)
+
+                val innerRadius = baseRadius * 0.46f
+                val innerArcOffset = Offset(centerOffset.x - innerRadius, centerOffset.y - innerRadius)
+                val innerArcSize = Size(innerRadius * 2f, innerRadius * 2f)
+
+                val nodeRadius = 3.2.dp.toPx()
 
                 onDrawBehind {
                     val r = baseRadius * pulseScale
-                    drawCircle(brush = radialBrush, radius = r)
-                    rotate(rotationAngle) {
-                        drawArc(
-                            color = if (continuousConversationActive) EmeraldTelemetry else ArcCyan,
-                            startAngle = 0f,
-                            sweepAngle = 95f,
-                            useCenter = false,
-                            style = arcStroke
-                        )
-                        drawArc(
-                            color = NeuralViolet,
-                            startAngle = 180f,
-                            sweepAngle = 95f,
-                            useCenter = false,
-                            style = arcStroke
+                    drawCircle(brush = outerGlowBrush, radius = r)
+
+                    // Subtle rotating dashed outer orbital ring
+                    rotate(rotationAngle * 0.5f, pivot = centerOffset) {
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.42f),
+                            radius = baseRadius * 0.94f,
+                            style = dashedStroke,
+                            center = centerOffset
                         )
                     }
+
+                    // Layer 1: Three clockwise glowing energy arcs
+                    rotate(rotationAngle, pivot = centerOffset) {
+                        for (deg in listOf(0f, 120f, 240f)) {
+                            drawArc(
+                                color = primaryColor,
+                                startAngle = deg,
+                                sweepAngle = 72f,
+                                useCenter = false,
+                                topLeft = outerArcOffset,
+                                size = outerArcSize,
+                                style = outerArcStroke
+                            )
+                        }
+                    }
+
+                    // Layer 2: Counter-rotating neon violet/magenta gyroscope arcs
+                    rotate(-rotationAngle * 1.5f, pivot = centerOffset) {
+                        drawArc(
+                            color = secondaryColor,
+                            startAngle = 20f,
+                            sweepAngle = 115f,
+                            useCenter = false,
+                            topLeft = midArcOffset,
+                            size = midArcSize,
+                            style = midArcStroke
+                        )
+                        drawArc(
+                            color = tertiaryColor,
+                            startAngle = 200f,
+                            sweepAngle = 115f,
+                            useCenter = false,
+                            topLeft = midArcOffset,
+                            size = midArcSize,
+                            style = midArcStroke
+                        )
+                    }
+
+                    // Layer 3: Fast-spinning inner core ring with 3 glowing orbital nodes
+                    rotate(rotationAngle * 2f, pivot = centerOffset) {
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.35f),
+                            radius = innerRadius,
+                            style = innerArcStroke,
+                            center = centerOffset
+                        )
+                        drawArc(
+                            color = Color.White.copy(alpha = 0.85f),
+                            startAngle = 0f,
+                            sweepAngle = 60f,
+                            useCenter = false,
+                            topLeft = innerArcOffset,
+                            size = innerArcSize,
+                            style = innerArcStroke
+                        )
+                        drawArc(
+                            color = primaryColor,
+                            startAngle = 180f,
+                            sweepAngle = 60f,
+                            useCenter = false,
+                            topLeft = innerArcOffset,
+                            size = innerArcSize,
+                            style = innerArcStroke
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = nodeRadius,
+                            center = Offset(centerOffset.x + midRadius, centerOffset.y)
+                        )
+                        drawCircle(
+                            color = primaryColor,
+                            radius = nodeRadius,
+                            center = Offset(centerOffset.x - midRadius, centerOffset.y)
+                        )
+                    }
+
+                    // Pulsing holographic energy core at center
                     drawCircle(
-                        color = ArcCyan.copy(alpha = 0.38f),
-                        radius = r * 0.70f,
-                        style = innerStroke,
+                        brush = coreGlowBrush,
+                        radius = baseRadius * 0.30f * pulseScale,
+                        center = centerOffset
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.90f),
+                        radius = baseRadius * 0.11f * pulseScale,
                         center = centerOffset
                     )
                 }
             }
             .testTag("voice_orb_button")
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Mic,
-            contentDescription = if (continuousConversationActive) {
-                "Stop continuous voice conversation"
-            } else {
-                "Start ALI AI Voice Command"
-            },
-            tint = if (continuousConversationActive) EmeraldTelemetry else ArcCyan,
-            modifier = Modifier.size(if (orbSize >= 70.dp) 32.dp else 26.dp)
-        )
-    }
+    )
 }
 
 @Composable
@@ -1933,218 +1554,6 @@ private fun HumanReflectionInsightCard(
                     modifier = Modifier.testTag("hud_wisdom_open_compass_button")
                 ) {
                     Text("Open Sahi Raah Compass", color = ArcCyan, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyLeonWelcomeCard(
-    ownerName: String,
-    onWakePhraseClick: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = HudSurface.copy(alpha = 0.68f)),
-        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.48f)),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = if (ownerName.isNotBlank()) {
-                        "“जी $ownerName बॉस! बताइए, क्या मदद करूँ?”"
-                    } else {
-                        "“जी बॉस! बताइए, क्या मदद करूँ?”"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ArcCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (ownerName.isNotBlank()) {
-                    Text(
-                        text = "Built by $ownerName",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = EmeraldTelemetry,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = "बोलें या लिखें — \"हमेशा याद रखो...\" बोलकर सेव करें।",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Surface(
-                onClick = onWakePhraseClick,
-                shape = CircleShape,
-                color = DeepObsidian.copy(alpha = 0.90f),
-                border = BorderStroke(
-                    width = 2.dp,
-                    brush = Brush.linearGradient(listOf(ArcCyan, NeuralViolet))
-                ),
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("welcome_start_button")
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Start ALI AI with Hey Ali",
-                        tint = ArcCyan,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "START",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ArcCyan,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-private val UserBubbleShape = RoundedCornerShape(
-    topStart = 18.dp,
-    topEnd = 18.dp,
-    bottomStart = 18.dp,
-    bottomEnd = 4.dp
-)
-
-private val ModelBubbleShape = RoundedCornerShape(
-    topStart = 18.dp,
-    topEnd = 18.dp,
-    bottomStart = 4.dp,
-    bottomEnd = 18.dp
-)
-
-private val UserBubbleBg = NeuralViolet.copy(alpha = 0.25f)
-private val UserBubbleBorder = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.55f))
-private val ModelBubbleBorder = BorderStroke(1.dp, HudBorder)
-
-@Composable
-private fun ConversationBubble(
-    message: ConversationMessage,
-    onSpeakClick: () -> Unit
-) {
-    val isUser = message.role == "user"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-    ) {
-        Surface(
-            color = if (isUser) UserBubbleBg else HudSurface.copy(alpha = 0.78f),
-            shape = if (isUser) UserBubbleShape else ModelBubbleShape,
-            border = if (isUser) UserBubbleBorder else BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.42f)),
-            modifier = Modifier.widthIn(max = 520.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    start = 14.dp,
-                    top = 10.dp,
-                    bottom = 10.dp,
-                    end = if (isUser) 14.dp else 4.dp
-                ),
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = if (isUser) "BOSS" else "ALI AI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isUser) MaterialTheme.colorScheme.onSecondaryContainer else ArcCyan
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (message.actionSummary.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "ACTION: ${message.actionSummary}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldTelemetry
-                        )
-                    }
-                }
-                if (!isUser) {
-                    IconButton(
-                        onClick = onSpeakClick,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("bubble_speak_button_${message.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Speak ALI AI reply aloud",
-                            tint = ArcCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AliThinkingBubble(onCancelClick: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start
-    ) {
-        Surface(
-            color = HudSurface,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
-            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.45f))
-        ) {
-            Row(
-                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    color = ArcCyan,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "ALI AI सोच रही है...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ArcCyan
-                )
-                TextButton(
-                    onClick = onCancelClick,
-                    modifier = Modifier.testTag("cancel_thinking_button")
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
-                    )
                 }
             }
         }

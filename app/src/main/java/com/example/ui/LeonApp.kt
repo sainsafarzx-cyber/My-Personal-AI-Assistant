@@ -4,9 +4,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -225,7 +227,6 @@ fun LeonAppNavigation() {
         Scaffold(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(containerColor = MidnightSlate.copy(alpha = 0.92f)) {
@@ -303,94 +304,103 @@ fun LeonAppNavigation() {
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = ROUTE_HUD
-                    ) {
-                        composable(ROUTE_HUD) {
-                            HudDashboardScreen(
-                                viewModel = viewModel,
-                                onOpenNews = {
-                                    navController.navigate(ROUTE_NEWS) {
-                                        launchSingleTop = true
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                    )
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = ROUTE_HUD
+                        ) {
+                            composable(ROUTE_HUD) {
+                                HudDashboardScreen(viewModel = viewModel)
+                            }
+                            composable(ROUTE_CONTROL) {
+                                AutomationScreen(
+                                    viewModel = viewModel,
+                                    onOpenSocialPoster = {
+                                        navController.navigate(ROUTE_SOCIAL_POSTER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenCallAssistant = {
+                                        navController.navigate(ROUTE_CALL_ASSISTANT) {
+                                            launchSingleTop = true
+                                        }
                                     }
-                                },
-                                onOpenOfflineVision = {
-                                    navController.navigate(ROUTE_OFFLINE_VISION) {
-                                        launchSingleTop = true
+                                )
+                            }
+                            composable(ROUTE_RADAR) {
+                                SixthSenseScreen(viewModel = viewModel)
+                            }
+                            composable(ROUTE_MEMORY) {
+                                MemoryScreen(
+                                    viewModel = viewModel,
+                                    onOpenNews = {
+                                        navController.navigate(ROUTE_NEWS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenOfflineVision = {
+                                        navController.navigate(ROUTE_OFFLINE_VISION) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenSocialPoster = {
+                                        navController.navigate(ROUTE_SOCIAL_POSTER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenLifeCompass = {
+                                        navController.navigate(ROUTE_LIFE_COMPASS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenCallAssistant = {
+                                        navController.navigate(ROUTE_CALL_ASSISTANT) {
+                                            launchSingleTop = true
+                                        }
                                     }
-                                },
-                                onOpenSocialPoster = {
-                                    navController.navigate(ROUTE_SOCIAL_POSTER) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenLifeCompass = {
-                                    navController.navigate(ROUTE_LIFE_COMPASS) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenCallAssistant = {
-                                    navController.navigate(ROUTE_CALL_ASSISTANT) {
-                                        launchSingleTop = true
-                                    }
-                                }
-                            )
-                        }
-                        composable(ROUTE_CONTROL) {
-                            AutomationScreen(
-                                viewModel = viewModel,
-                                onOpenSocialPoster = {
-                                    navController.navigate(ROUTE_SOCIAL_POSTER) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onOpenCallAssistant = {
-                                    navController.navigate(ROUTE_CALL_ASSISTANT) {
-                                        launchSingleTop = true
-                                    }
-                                }
-                            )
-                        }
-                        composable(ROUTE_RADAR) {
-                            SixthSenseScreen(viewModel = viewModel)
-                        }
-                        composable(ROUTE_MEMORY) {
-                            MemoryScreen(viewModel = viewModel)
-                        }
-                        composable(ROUTE_SECURITY) {
-                            PermissionsScreen(viewModel = viewModel)
-                        }
-                        composable(ROUTE_NEWS) {
-                            NewsScreen(
-                                viewModel = viewModel,
-                                onBack = { navController.popBackStack() }
-                            )
-                        }
-                        composable(ROUTE_OFFLINE_VISION) {
-                            OfflineVisionScreen(
-                                viewModel = viewModel,
-                                onBack = { navController.popBackStack() }
-                            )
-                        }
-                        composable(ROUTE_SOCIAL_POSTER) {
-                            SocialPosterScreen(
-                                viewModel = viewModel,
-                                onBack = { navController.popBackStack() }
-                            )
-                        }
-                        composable(ROUTE_LIFE_COMPASS) {
-                            LifeCompassScreen(
-                                viewModel = viewModel,
-                                onBack = { navController.popBackStack() }
-                            )
-                        }
-                        composable(ROUTE_CALL_ASSISTANT) {
-                            CallAssistantScreen(
-                                viewModel = viewModel,
-                                onBack = { navController.popBackStack() }
-                            )
+                                )
+                            }
+                            composable(ROUTE_SECURITY) {
+                                PermissionsScreen(viewModel = viewModel)
+                            }
+                            composable(ROUTE_NEWS) {
+                                NewsScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(ROUTE_OFFLINE_VISION) {
+                                OfflineVisionScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(ROUTE_SOCIAL_POSTER) {
+                                SocialPosterScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(ROUTE_LIFE_COMPASS) {
+                                LifeCompassScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(ROUTE_CALL_ASSISTANT) {
+                                CallAssistantScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
                         }
                     }
                 }

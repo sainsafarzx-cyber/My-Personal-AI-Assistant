@@ -7,10 +7,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -61,6 +63,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +107,11 @@ private const val AUTH_TAG = "Auth"
 @Composable
 fun MemoryScreen(
     viewModel: LeonViewModel,
+    onOpenNews: () -> Unit = {},
+    onOpenOfflineVision: () -> Unit = {},
+    onOpenSocialPoster: () -> Unit = {},
+    onOpenLifeCompass: () -> Unit = {},
+    onOpenCallAssistant: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -114,9 +122,17 @@ fun MemoryScreen(
     val memoriesState by viewModel.memoriesState.collectAsStateWithLifecycle()
     val alwaysReadyRunning by viewModel.alwaysReadyRunning.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val musicPlaying by viewModel.musicPlaying.collectAsStateWithLifecycle()
+    val voiceRepliesEnabled by viewModel.voiceRepliesEnabled.collectAsStateWithLifecycle()
+    val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
+    val callReceptionistState by viewModel.callReceptionistState.collectAsStateWithLifecycle()
 
     val prefs = (prefsState as? UiState.Success)?.data ?: UserPreferences()
     val memories = (memoriesState as? UiState.Success)?.data ?: emptyList()
+    val messages = (conversationsState as? UiState.Success)?.data ?: emptyList()
 
     var speedSlider by remember(prefs.voiceSpeed) { mutableFloatStateOf(prefs.voiceSpeed.toFloat()) }
     var pitchSlider by remember { mutableFloatStateOf(viewModel.getVoicePitch()) }
@@ -126,6 +142,11 @@ fun MemoryScreen(
     var taglineInput by remember(prefs.creatorTagline) { mutableStateOf(prefs.creatorTagline) }
     var showAddMemory by remember { mutableStateOf(false) }
     var googleSignInLoading by remember { mutableStateOf(false) }
+    var isChatDrawerOpen by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = isChatDrawerOpen) {
+        isChatDrawerOpen = false
+    }
 
     val alwaysReadyPermissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -145,15 +166,26 @@ fun MemoryScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-            .testTag("memory_list"),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    Column(
+        modifier = modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            if (!isChatDrawerOpen) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp)
+                        .testTag("memory_list"),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
         item {
             Column(modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)) {
                 Text(
@@ -494,15 +526,90 @@ fun MemoryScreen(
             }
         }
 
-        item {
-            OutlinedButton(
-                onClick = { viewModel.clearConversation() },
-                border = BorderStroke(1.dp, HudBorder),
-                modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)
+                item {
+                    OutlinedButton(
+                        onClick = { viewModel.clearConversation() },
+                        border = BorderStroke(1.dp, HudBorder),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp)
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Clear Chat History")
+                    }
+                }
+            }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ChatHistoryDrawerPanel(
+                        conversationsState = conversationsState,
+                        isThinking = isThinking,
+                        ownerName = prefs.ownerName,
+                        onWakePhraseClick = { viewModel.submitPrompt("Hey Ali") },
+                        onSpeakClick = { text, lang -> viewModel.speakMessage(text, lang) },
+                        onCancelThinking = { viewModel.cancelActiveRequest() },
+                        onClose = { isChatDrawerOpen = false },
+                        modifier = Modifier.widthIn(max = 760.dp)
+                    )
+                }
+            }
+        }
+
+        // Relocated Net ON/OFF Ribbon + Chat Toggle anchored cleanly at the lower side of Memory
+        Surface(
+            color = DeepObsidian.copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.42f)),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("memory_bottom_control_bar")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(6.dp))
-                Text("Clear Chat History")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        TelemetryRibbon(
+                            telemetry = telemetry,
+                            musicPlaying = musicPlaying,
+                            voiceRepliesEnabled = voiceRepliesEnabled,
+                            isSpeaking = isSpeaking,
+                            onVoiceToggle = {
+                                if (isSpeaking) viewModel.stopSpeaking() else viewModel.toggleVoiceReplies()
+                            },
+                            onToggleInternet = {
+                                viewModel.openDeviceShortcut(
+                                    com.example.data.ActionType.TOGGLE_INTERNET,
+                                    payload = if (telemetry.internetConnected) "off" else "on"
+                                )
+                            },
+                            onOpenNews = onOpenNews,
+                            onOpenOfflineVision = onOpenOfflineVision,
+                            onOpenSocialPoster = onOpenSocialPoster,
+                            onOpenLifeCompass = onOpenLifeCompass,
+                            callReceptionistActive = callReceptionistState.config.enabled,
+                            onOpenCallAssistant = onOpenCallAssistant,
+                            onMusicToggle = { viewModel.toggleMusic() }
+                        )
+                    }
+                    CornerChatToggleButton(
+                        messageCount = messages.size,
+                        isOpen = isChatDrawerOpen,
+                        onClick = { isChatDrawerOpen = !isChatDrawerOpen }
+                    )
+                }
             }
         }
     }
