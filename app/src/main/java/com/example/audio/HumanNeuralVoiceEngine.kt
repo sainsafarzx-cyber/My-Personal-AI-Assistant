@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
 private const val TAG = "HumanNeuralVoice"
 private const val MODEL_TTS = "gemini-3.1-flash-tts-preview"
 private const val DEFAULT_SAMPLE_RATE = 24_000
-private const val SYNTHESIS_TIMEOUT_MS = 5_500L
+private const val SYNTHESIS_TIMEOUT_MS = 11_000L
 private const val MAX_CACHE_ENTRIES = 12
 private const val MAX_NEURAL_TEXT_CHARS = 480
 
@@ -92,8 +92,7 @@ object HumanNeuralVoiceEngine {
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun speak(
@@ -123,10 +122,8 @@ object HumanNeuralVoiceEngine {
 
         _isSpeaking.value = true
         mainHandler.post {
-            SilentSpeechAudioGate.forceUnmuteBeforeSpeech(ctx)
             LeonMusicEngine.setTtsSpeaking(true)
             VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
-            onPlaybackStarted()
         }
 
         activeJob = engineScope.launch {
@@ -152,6 +149,11 @@ object HumanNeuralVoiceEngine {
                 }
 
                 if (sessionCounter.get() != sessionId) return@launch
+                mainHandler.post {
+                    if (sessionCounter.get() == sessionId) {
+                        onPlaybackStarted()
+                    }
+                }
                 playPcmAudioTrack(ctx, audio, speed, sessionId)
                 completedNormally = true
             } catch (ce: CancellationException) {
@@ -263,14 +265,14 @@ object HumanNeuralVoiceEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 2)
+            .setBufferSizeInBytes(minBuf * 3)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
         activeTrack = track
         try {
             val effectiveRate = speed.coerceIn(0.75f, 1.45f)
-            if (kotlin.math.abs(effectiveRate - 1.0f) > 0.03f) {
+            if (kotlin.math.abs(effectiveRate - 1.0f) > 0.08f) {
                 runCatching {
                     track.playbackRate = (sampleRate * effectiveRate).roundToInt()
                         .coerceIn(sampleRate / 2, sampleRate * 2)
@@ -278,7 +280,7 @@ object HumanNeuralVoiceEngine {
             }
             track.play()
 
-            val data = audio.pcmBytes
+            val data = applySmoothFadeEnvelope(audio.pcmBytes, sampleRate)
             var offset = 0
             val chunkSize = 4096
             while (offset < data.size && sessionCounter.get() == sessionId) {
@@ -398,6 +400,30 @@ object HumanNeuralVoiceEngine {
             pos += 8 + chunkSize + (chunkSize and 1)
         }
         return 44.coerceAtMost(wav.size)
+    }
+
+    private fun applySmoothFadeEnvelope(rawPcm: ByteArray, sampleRate: Int): ByteArray {
+        if (rawPcm.size < 64) return rawPcm
+        val out = rawPcm.copyOf()
+        val totalSamples = out.size / 2
+        val fadeSamples = minOf((sampleRate / 100).coerceAtLeast(32), totalSamples / 4)
+        for (i in 0 until fadeSamples) {
+            val gain = i.toFloat() / fadeSamples.toFloat()
+            scaleSample(out, i * 2, gain)
+            val tailIdx = (totalSamples - 1 - i) * 2
+            scaleSample(out, tailIdx, gain)
+        }
+        return out
+    }
+
+    private fun scaleSample(pcm: ByteArray, byteOffset: Int, gain: Float) {
+        if (byteOffset + 1 >= pcm.size) return
+        val lo = pcm[byteOffset].toInt() and 0xFF
+        val hi = pcm[byteOffset + 1].toInt()
+        val sample = (hi shl 8) or lo
+        val scaled = (sample * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        pcm[byteOffset] = (scaled and 0xFF).toByte()
+        pcm[byteOffset + 1] = ((scaled shr 8) and 0xFF).toByte()
     }
 
     private fun readLittleEndianInt(bytes: ByteArray, offset: Int): Int {

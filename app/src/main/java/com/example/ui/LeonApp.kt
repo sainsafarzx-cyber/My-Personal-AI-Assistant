@@ -1,53 +1,68 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Radar
-import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.R
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -61,17 +76,21 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.R
 import com.example.ai.AliAiBrain
 import com.example.automation.LeonActionExecutor
 import com.example.data.FirebaseCloudSync
 import com.example.data.LeonDatabase
 import com.example.data.LeonRepository
 import com.example.service.VoiceServiceBridge
+import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepObsidian
 import com.example.ui.theme.MidnightSlate
+import com.example.ui.theme.NeuralViolet
 
 const val ROUTE_HUD = "hud_dashboard"
+const val ROUTE_CHAT = "chat_screen"
 const val ROUTE_CONTROL = "control_deck"
 const val ROUTE_RADAR = "sixth_sense_radar"
 const val ROUTE_MEMORY = "memory_vault"
@@ -91,11 +110,10 @@ private data class LeonNavDestination(
 )
 
 private val leonDestinations = listOf(
-    LeonNavDestination(ROUTE_HUD, "ALI", Icons.Filled.Hub, Icons.Outlined.Hub, "nav_hud"),
-    LeonNavDestination(ROUTE_CONTROL, "Control", Icons.Filled.Bolt, Icons.Outlined.Bolt, "nav_control"),
-    LeonNavDestination(ROUTE_RADAR, "Radar", Icons.Filled.Radar, Icons.Outlined.Radar, "nav_radar"),
-    LeonNavDestination(ROUTE_MEMORY, "Memory", Icons.Filled.Psychology, Icons.Outlined.Psychology, "nav_memory"),
-    LeonNavDestination(ROUTE_SECURITY, "Security", Icons.Filled.Security, Icons.Outlined.Security, "nav_security")
+    LeonNavDestination(ROUTE_HUD, "Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_hud"),
+    LeonNavDestination(ROUTE_CHAT, "Chat", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline, "nav_chat"),
+    LeonNavDestination(ROUTE_MEMORY, "History", Icons.Filled.History, Icons.Outlined.History, "nav_memory"),
+    LeonNavDestination(ROUTE_SECURITY, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_security")
 )
 
 @Composable
@@ -130,6 +148,21 @@ fun LeonAppNavigation() {
     val openCallAssistantTrigger by viewModel.openCallAssistantTrigger.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    var centerOrbTrigger by rememberSaveable { mutableIntStateOf(0) }
+
+    val navigateToTopDestination: (String) -> Unit = { route ->
+        if (route == ROUTE_HUD) {
+            navController.popBackStack(ROUTE_HUD, inclusive = false)
+        } else {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -194,14 +227,6 @@ fun LeonAppNavigation() {
         val useRail = maxWidth >= 700.dp
         val isHud = currentRoute == ROUTE_HUD
 
-        Image(
-            painter = painterResource(id = R.drawable.img_ali_cosmic_bg_1796126095568),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alpha = if (isHud) 0.44f else 0.34f,
-            modifier = Modifier.fillMaxSize()
-        )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -209,15 +234,15 @@ fun LeonAppNavigation() {
                     Brush.verticalGradient(
                         colors = if (isHud) {
                             listOf(
-                                DeepObsidian.copy(alpha = 0.58f),
-                                Color(0xFF100A24).copy(alpha = 0.38f),
-                                DeepObsidian.copy(alpha = 0.72f)
+                                Color(0xFF060411),
+                                Color(0xFF0E0822),
+                                Color(0xFF070514)
                             )
                         } else {
                             listOf(
-                                DeepObsidian.copy(alpha = 0.72f),
-                                DeepObsidian.copy(alpha = 0.64f),
-                                DeepObsidian.copy(alpha = 0.86f)
+                                DeepObsidian,
+                                Color(0xFF100B26),
+                                DeepObsidian
                             )
                         }
                     )
@@ -229,38 +254,16 @@ fun LeonAppNavigation() {
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(containerColor = MidnightSlate.copy(alpha = 0.92f)) {
-                        leonDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(dest.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label
-                                    )
-                                },
-                                label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = DeepObsidian,
-                                    selectedTextColor = ArcCyan,
-                                    indicatorColor = ArcCyan,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag(dest.testTag)
-                            )
+                    AliFloatingPillBottomBar(
+                        currentRoute = currentRoute,
+                        onSelectRoute = navigateToTopDestination,
+                        onCenterOrbClick = {
+                            if (currentRoute != ROUTE_HUD) {
+                                navigateToTopDestination(ROUTE_HUD)
+                            }
+                            centerOrbTrigger += 1
                         }
-                    }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -270,20 +273,12 @@ fun LeonAppNavigation() {
                     .padding(innerPadding)
             ) {
                 if (useRail) {
-                    NavigationRail(containerColor = MidnightSlate.copy(alpha = 0.92f)) {
+                    NavigationRail(containerColor = MidnightSlate.copy(alpha = 0.94f)) {
                         leonDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = {
-                                    navController.navigate(dest.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
+                                onClick = { navigateToTopDestination(dest.route) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -293,8 +288,8 @@ fun LeonAppNavigation() {
                                 label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = DeepObsidian,
-                                    selectedTextColor = ArcCyan,
-                                    indicatorColor = ArcCyan,
+                                    selectedTextColor = AmberCaution,
+                                    indicatorColor = AmberCaution,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
@@ -318,7 +313,57 @@ fun LeonAppNavigation() {
                             startDestination = ROUTE_HUD
                         ) {
                             composable(ROUTE_HUD) {
-                                HudDashboardScreen(viewModel = viewModel)
+                                HudDashboardScreen(
+                                    viewModel = viewModel,
+                                    externalOrbTrigger = centerOrbTrigger,
+                                    onOpenChat = { navigateToTopDestination(ROUTE_CHAT) },
+                                    onOpenCreateImage = {
+                                        navController.navigate(ROUTE_SOCIAL_POSTER) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenWrite = { navigateToTopDestination(ROUTE_MEMORY) },
+                                    onOpenSettings = { navigateToTopDestination(ROUTE_SECURITY) },
+                                    onOpenControl = {
+                                        navController.navigate(ROUTE_CONTROL) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenRadar = {
+                                        navController.navigate(ROUTE_RADAR) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenNews = {
+                                        navController.navigate(ROUTE_NEWS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenOfflineVision = {
+                                        navController.navigate(ROUTE_OFFLINE_VISION) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenLifeCompass = {
+                                        navController.navigate(ROUTE_LIFE_COMPASS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenCallAssistant = {
+                                        navController.navigate(ROUTE_CALL_ASSISTANT) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                )
+                            }
+                            composable(ROUTE_CHAT) {
+                                ChatScreen(
+                                    viewModel = viewModel,
+                                    onJumpToVoiceTalk = {
+                                        navigateToTopDestination(ROUTE_HUD)
+                                        centerOrbTrigger += 1
+                                    }
+                                )
                             }
                             composable(ROUTE_CONTROL) {
                                 AutomationScreen(
@@ -405,6 +450,182 @@ fun LeonAppNavigation() {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AliFloatingPillBottomBar(
+    currentRoute: String,
+    onSelectRoute: (String) -> Unit,
+    onCenterOrbClick: () -> Unit
+) {
+    val activeGold = Color(0xFFF5A623)
+    val inactiveSlate = Color(0xFF8C87AD)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            color = Color(0xFF15122B).copy(alpha = 0.96f),
+            shape = RoundedCornerShape(32.dp),
+            border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.30f)),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val leftItems = leonDestinations.take(2)
+                val rightItems = leonDestinations.drop(2)
+
+                leftItems.forEach { dest ->
+                    PillNavItem(
+                        dest = dest,
+                        selected = currentRoute == dest.route,
+                        activeGold = activeGold,
+                        inactiveColor = inactiveSlate,
+                        onClick = { onSelectRoute(dest.route) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(74.dp))
+
+                rightItems.forEach { dest ->
+                    PillNavItem(
+                        dest = dest,
+                        selected = currentRoute == dest.route,
+                        activeGold = activeGold,
+                        inactiveColor = inactiveSlate,
+                        onClick = { onSelectRoute(dest.route) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Elevated golden-rimmed glowing purple cosmic orb protruding above center
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = (-16).dp)
+                .size(72.dp)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFF5A623).copy(alpha = 0.34f),
+                            NeuralViolet.copy(alpha = 0.24f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                onClick = onCenterOrbClick,
+                shape = CircleShape,
+                color = Color(0xFF1D113D),
+                border = BorderStroke(
+                    width = 2.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFFDE68A),
+                            activeGold,
+                            Color(0xFFB45309)
+                        )
+                    )
+                ),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .size(62.dp)
+                    .semantics { contentDescription = "Talk to ALI AI Cosmic Core" }
+                    .testTag("nav_center_orb")
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_leon_neural_core),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFFE9D5FF).copy(alpha = 0.36f),
+                                        Color(0xFF7C3AED).copy(alpha = 0.22f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillNavItem(
+    dest: LeonNavDestination,
+    selected: Boolean,
+    activeGold: Color,
+    inactiveColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .height(54.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag(dest.testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+            contentDescription = dest.label,
+            tint = if (selected) activeGold else inactiveColor,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = dest.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                letterSpacing = 0.1.sp
+            ),
+            color = if (selected) activeGold else inactiveColor,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .width(20.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(activeGold)
+            )
+        } else {
+            Spacer(modifier = Modifier.height(3.dp))
         }
     }
 }

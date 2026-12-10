@@ -121,7 +121,9 @@ class LeonCallReceptionistService : Service() {
     private val repository by lazy {
         LeonRepository(LeonDatabase.getInstance(applicationContext), applicationContext)
     }
-    private val aliBrain by lazy { AliAiBrain() }
+    private val aliBrain: com.example.ai.AiRepository by lazy {
+        AliAiBrain()
+    }
 
     private var countdownJob: Job? = null
     private var dialogueJob: Job? = null

@@ -17,6 +17,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.example.audio.SilentSpeechAudioGate
+import com.example.audio.SilentVoiceCaptureEngine
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -54,29 +55,43 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -91,23 +106,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -122,21 +146,36 @@ import com.example.data.UiState
 import com.example.service.VoiceOrbState
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.ArcCyan
+import com.example.ui.theme.CaveatScriptFont
 import com.example.ui.theme.DeepObsidian
+import com.example.ui.theme.EditorialSerifFont
 import com.example.ui.theme.EmeraldTelemetry
 import com.example.ui.theme.HudBorder
 import com.example.ui.theme.HudSurface
 import com.example.ui.theme.HudSurfaceElevated
 import com.example.ui.theme.NeuralViolet
+import com.example.ui.theme.OrbitronDisplayFont
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HudDashboardScreen(
     viewModel: LeonViewModel,
+    externalOrbTrigger: Int = 0,
+    onOpenChat: () -> Unit = {},
+    onOpenCreateImage: () -> Unit = {},
+    onOpenWrite: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenControl: () -> Unit = {},
+    onOpenRadar: () -> Unit = {},
+    onOpenNews: () -> Unit = {},
+    onOpenOfflineVision: () -> Unit = {},
+    onOpenLifeCompass: () -> Unit = {},
+    onOpenCallAssistant: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -168,15 +207,18 @@ fun HudDashboardScreen(
 
     var fgRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var isFgListening by remember { mutableStateOf(false) }
+    var isSilentCaptureActive by remember { mutableStateOf(false) }
     var consecutiveRecErrors by remember { mutableStateOf(0) }
     val latestIsFgListening by rememberUpdatedState(isFgListening)
 
-    val destroyFgRecognizer: () -> Unit = {
-        if (isFgListening || fgRecognizer != null) {
+    val destroyFgRecognizer: (Boolean) -> Unit = { cancelActive ->
+        if (cancelActive && (isFgListening || fgRecognizer != null)) {
             SilentSpeechAudioGate.suppressMicStopBeep(context)
         }
         runCatching {
-            fgRecognizer?.cancel()
+            if (cancelActive) {
+                fgRecognizer?.cancel()
+            }
             fgRecognizer?.destroy()
         }
         fgRecognizer = null
@@ -185,7 +227,9 @@ fun HudDashboardScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            destroyFgRecognizer()
+            SilentVoiceCaptureEngine.cancel()
+            isSilentCaptureActive = false
+            destroyFgRecognizer(false)
             viewModel.finishForegroundMicCapture(capturedTranscript = false)
         }
     }
@@ -212,7 +256,9 @@ fun HudDashboardScreen(
     val speechFallbackTrigger by viewModel.speechFallbackTrigger.collectAsStateWithLifecycle()
 
     val launchSpeechIntentFallback: (Boolean) -> Unit = { preferOffline ->
-        destroyFgRecognizer()
+        SilentVoiceCaptureEngine.cancel()
+        isSilentCaptureActive = false
+        destroyFgRecognizer(true)
         viewModel.prepareForegroundMicCapture()
         val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -238,7 +284,7 @@ fun HudDashboardScreen(
         }
     }
 
-    fun startRecognizerSession(preferOffline: Boolean) {
+    fun startSystemRecognizerFallback(preferOffline: Boolean) {
         val canOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         val canStandard = SpeechRecognizer.isRecognitionAvailable(context)
@@ -250,7 +296,7 @@ fun HudDashboardScreen(
 
         val effectiveOffline = preferOffline || !canStandard
         // Always destroy any previous SpeechRecognizer instance to prevent OEM ERROR_CLIENT/busy hangs
-        destroyFgRecognizer()
+        destroyFgRecognizer(false)
         viewModel.prepareForegroundMicCapture()
 
         val started = runCatching {
@@ -281,7 +327,7 @@ fun HudDashboardScreen(
                 }
 
                 override fun onError(error: Int) {
-                    destroyFgRecognizer()
+                    destroyFgRecognizer(false)
                     when (error) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                             viewModel.setContinuousConversationActive(false)
@@ -298,15 +344,15 @@ fun HudDashboardScreen(
                         else -> {
                             if (!effectiveOffline) {
                                 // Retry once immediately using offline/on-device speech recognition
-                                startRecognizerSession(preferOffline = true)
-                            } else if (!latestContinuousActive) {
-                                launchSpeechIntentFallback(true)
+                                startSystemRecognizerFallback(preferOffline = true)
                             } else {
                                 consecutiveRecErrors += 1
                                 viewModel.finishForegroundMicCapture(capturedTranscript = false)
-                                if (consecutiveRecErrors >= 2) {
+                                if (!latestContinuousActive || consecutiveRecErrors >= 2) {
                                     consecutiveRecErrors = 0
-                                    viewModel.setContinuousConversationActive(false)
+                                    if (latestContinuousActive) {
+                                        viewModel.setContinuousConversationActive(false)
+                                    }
                                     viewModel.reportError("वॉइस पहचान अभी उपलब्ध नहीं है — कृपया माइक या नेटवर्क जांचें।")
                                 }
                             }
@@ -321,7 +367,7 @@ fun HudDashboardScreen(
                         ?.firstOrNull()
                         ?.trim()
                         .orEmpty()
-                    destroyFgRecognizer()
+                    destroyFgRecognizer(false)
                     if (spoken.isNotBlank()) {
                         viewModel.finishForegroundMicCapture(capturedTranscript = true)
                         viewModel.submitPrompt(spoken, speakResponse = true)
@@ -363,20 +409,85 @@ fun HudDashboardScreen(
         }.getOrDefault(false)
 
         if (!started) {
-            destroyFgRecognizer()
+            destroyFgRecognizer(false)
             if (!effectiveOffline) {
-                startRecognizerSession(preferOffline = true)
+                startSystemRecognizerFallback(preferOffline = true)
             } else {
-                launchSpeechIntentFallback(true)
+                viewModel.finishForegroundMicCapture(capturedTranscript = false)
+                viewModel.reportError("वॉइस पहचान शुरू नहीं हो सकी — कृपया दुबारा कोशिश करें।")
             }
         }
     }
 
+    fun startRecognizerSession(preferOffline: Boolean, prewarmedSpeechDetected: Boolean = false) {
+        SilentVoiceCaptureEngine.cancel()
+        isSilentCaptureActive = false
+        destroyFgRecognizer(false)
+
+        if (!preferOffline &&
+            SilentVoiceCaptureEngine.isNetworkConnected(context) &&
+            SilentVoiceCaptureEngine.hasMicPermission(context)
+        ) {
+            viewModel.prepareForegroundMicCapture()
+            isFgListening = true
+            isSilentCaptureActive = true
+            val startedSilent = SilentVoiceCaptureEngine.startCapture(
+                context = context,
+                preferredLocaleTag = latestPreferredLocaleTag,
+                prewarmedSpeechDetected = prewarmedSpeechDetected,
+                onReady = {
+                    isFgListening = true
+                    consecutiveRecErrors = 0
+                    viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, "")
+                },
+                onSpeechStarted = {
+                    isFgListening = true
+                },
+                onSpeechEnded = {
+                    isFgListening = false
+                    viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, "समझ रही हूँ...")
+                },
+                onResult = { spoken ->
+                    isSilentCaptureActive = false
+                    isFgListening = false
+                    consecutiveRecErrors = 0
+                    viewModel.finishForegroundMicCapture(capturedTranscript = true)
+                    viewModel.submitPrompt(spoken, speakResponse = true)
+                },
+                onNoSpeech = {
+                    isSilentCaptureActive = false
+                    isFgListening = false
+                    viewModel.finishForegroundMicCapture(capturedTranscript = false)
+                    if (!latestContinuousActive) {
+                        viewModel.reportError("आवाज़ साफ़ नहीं सुनाई दी — दुबारा Voice Orb दबाएं या टाइप करें।")
+                    }
+                },
+                onFallbackToSystemRecognizer = {
+                    isSilentCaptureActive = false
+                    isFgListening = false
+                    startSystemRecognizerFallback(preferOffline = false)
+                }
+            )
+            if (startedSilent) {
+                return
+            }
+            isSilentCaptureActive = false
+            isFgListening = false
+        }
+
+        startSystemRecognizerFallback(preferOffline = preferOffline)
+    }
+
     val startVoiceCapture: () -> Unit = {
         if (isFgListening) {
-            isFgListening = false
-            SilentSpeechAudioGate.suppressMicStopBeep(context)
-            runCatching { fgRecognizer?.stopListening() }
+            if (isSilentCaptureActive) {
+                isFgListening = false
+                SilentVoiceCaptureEngine.stopAndTranscribe()
+            } else {
+                isFgListening = false
+                SilentSpeechAudioGate.suppressMicStopBeep(context)
+                runCatching { fgRecognizer?.stopListening() }
+            }
         } else {
             startRecognizerSession(preferOffline = !latestInternetConnected)
         }
@@ -510,7 +621,7 @@ fun HudDashboardScreen(
             !latestIsFgListening &&
             latestPendingConfirmation == null
         ) {
-            startRecognizerSession(preferOffline = !latestInternetConnected)
+            startRecognizerSession(preferOffline = !latestInternetConnected, prewarmedSpeechDetected = true)
         } else if (isActive && !recorderInitOk && latestContinuousActive && !latestAlwaysReadyRunning) {
             viewModel.setContinuousConversationActive(false)
             viewModel.reportError("कंटीन्यूअस माइक शुरू नहीं हो सका — दुबारा Voice Orb दबाएं।")
@@ -591,7 +702,9 @@ fun HudDashboardScreen(
 
     val startOrToggleVoiceOrb: () -> Unit = {
         if (continuousConversationActive || isFgListening) {
-            destroyFgRecognizer()
+            SilentVoiceCaptureEngine.cancel()
+            isSilentCaptureActive = false
+            destroyFgRecognizer(true)
             viewModel.stopVoiceConversation()
         } else {
             if (isSpeaking) {
@@ -617,10 +730,67 @@ fun HudDashboardScreen(
         }
     }
 
+    var showFeaturesSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(externalOrbTrigger) {
+        if (externalOrbTrigger > 0) {
+            startOrToggleVoiceOrb()
+        }
+    }
+
+    if (showFeaturesSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showFeaturesSheet = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF120D28),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            FeaturesHubBottomSheetContent(
+                alwaysReadyRunning = alwaysReadyRunning,
+                onToggleAlwaysReady = {
+                    viewModel.toggleAlwaysReadyMode(!alwaysReadyRunning)
+                },
+                onOpenControl = {
+                    showFeaturesSheet = false
+                    onOpenControl()
+                },
+                onOpenRadar = {
+                    showFeaturesSheet = false
+                    onOpenRadar()
+                },
+                onOpenCompass = {
+                    showFeaturesSheet = false
+                    onOpenLifeCompass()
+                },
+                onOpenOfflineVision = {
+                    showFeaturesSheet = false
+                    onOpenOfflineVision()
+                },
+                onOpenSocialPoster = {
+                    showFeaturesSheet = false
+                    onOpenCreateImage()
+                },
+                onOpenNews = {
+                    showFeaturesSheet = false
+                    onOpenNews()
+                },
+                onOpenCallAssistant = {
+                    showFeaturesSheet = false
+                    onOpenCallAssistant()
+                },
+                onOpenMemory = {
+                    showFeaturesSheet = false
+                    onOpenWrite()
+                }
+            )
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -629,8 +799,97 @@ fun HudDashboardScreen(
                 .widthIn(max = 760.dp)
                 .weight(1f)
         ) {
-            Spacer(modifier = Modifier.height(6.dp))
+            // Top Bar: Menu Square + Centered ALI AI Title + Settings Square
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = { showFeaturesSheet = true },
+                    color = Color(0xFF16132E).copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.36f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("hud_menu_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Open Features Menu",
+                            tint = Color(0xFFE2E8F0),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
 
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = Color(0xFFF8FAFC), fontWeight = FontWeight.Bold)) {
+                                    append("ALI ")
+                                }
+                                withStyle(SpanStyle(color = Color(0xFF9F6EFF), fontWeight = FontWeight.Bold)) {
+                                    append("AI")
+                                }
+                            },
+                            fontFamily = OrbitronDisplayFont,
+                            fontSize = 23.sp,
+                            letterSpacing = 3.sp,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.size(5.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Verified AI Profile",
+                            tint = ArcCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = if (ownerName.isNotBlank()) "YOUR AI • $ownerName" else "YOUR AI ASSISTANT",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            letterSpacing = 2.6.sp
+                        ),
+                        color = Color(0xFFB6B0D6),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hud_owner_badge")
+                    )
+                }
+
+                Surface(
+                    onClick = onOpenSettings,
+                    color = Color(0xFF16132E).copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.36f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("hud_settings_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Open Settings",
+                            tint = Color(0xFFE2E8F0),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            // Hero Cosmic Profile + Overlapping Glowing Mic Orb + Tap to Talk + Dotted Waveform
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -652,7 +911,7 @@ fun HudDashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
                     AnimatedVisibility(visible = pendingConfirmation != null) {
                         pendingConfirmation?.let { pending ->
@@ -694,7 +953,7 @@ fun HudDashboardScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp)
+                        .padding(top = 4.dp, bottom = 4.dp)
                 ) {
                     if (isThinking) {
                         AliThinkingBubble(onCancelClick = { viewModel.cancelActiveRequest() })
@@ -728,16 +987,7 @@ fun HudDashboardScreen(
                 }
             }
 
-            SuggestionsStrip(
-                suggestions = suggestions,
-                onSuggestionClick = {
-                    showActiveReply = true
-                    dismissedReplyId = null
-                    viewModel.submitPrompt(it)
-                }
-            )
-
-            // Isolated Command Input Dock so keystrokes never recompose the chat list or orb
+            // Pill Input Bar ("Ask me anything...")
             CommandInputDock(
                 isThinking = isThinking,
                 pendingPhotoBitmap = pendingPhotoBitmap,
@@ -757,12 +1007,229 @@ fun HudDashboardScreen(
                     }
                 }
             )
+
+            // Three Quick Action Cards: Chat, Create Image, Write
+            QuickFeatureCardsRow(
+                onOpenChat = onOpenChat,
+                onOpenCreateImage = onOpenCreateImage,
+                onOpenWrite = onOpenWrite
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
 
 @Composable
-private fun SuggestionsStrip(
+private fun QuickFeatureCardsRow(
+    onOpenChat: () -> Unit,
+    onOpenCreateImage: () -> Unit,
+    onOpenWrite: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        QuickFeatureGlassCard(
+            icon = Icons.Outlined.ChatBubbleOutline,
+            iconBg = Color(0xFF1B2749),
+            iconTint = Color(0xFF60A5FA),
+            title = "Chat",
+            subtitle = "Get instant answers",
+            testTag = "card_quick_chat",
+            onClick = onOpenChat,
+            modifier = Modifier.weight(1f)
+        )
+        QuickFeatureGlassCard(
+            icon = Icons.Outlined.Image,
+            iconBg = Color(0xFF23203D),
+            iconTint = Color(0xFFE2E8F0),
+            title = "Create Image",
+            subtitle = "Photos & Vision AI",
+            testTag = "card_quick_image",
+            onClick = onOpenCreateImage,
+            modifier = Modifier.weight(1f)
+        )
+        QuickFeatureGlassCard(
+            icon = Icons.Outlined.Description,
+            iconBg = Color(0xFF2D1E4D),
+            iconTint = Color(0xFFA855F7),
+            title = "Write",
+            subtitle = "Notes, code, content",
+            testTag = "card_quick_write",
+            onClick = onOpenWrite,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun QuickFeatureGlassCard(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = Color(0xFF131029).copy(alpha = 0.90f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.32f)),
+        modifier = modifier.testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = EditorialSerifFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                ),
+                color = Color(0xFFF8FAFC),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = EditorialSerifFont,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = 10.sp
+                ),
+                color = Color(0xFF948EB8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeaturesHubBottomSheetContent(
+    alwaysReadyRunning: Boolean,
+    onToggleAlwaysReady: () -> Unit,
+    onOpenControl: () -> Unit,
+    onOpenRadar: () -> Unit,
+    onOpenCompass: () -> Unit,
+    onOpenOfflineVision: () -> Unit,
+    onOpenSocialPoster: () -> Unit,
+    onOpenNews: () -> Unit,
+    onOpenCallAssistant: () -> Unit,
+    onOpenMemory: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "ALI AI Features",
+            style = MaterialTheme.typography.titleLarge,
+            color = ArcCyan,
+            fontWeight = FontWeight.Bold
+        )
+        Surface(
+            onClick = onToggleAlwaysReady,
+            color = if (alwaysReadyRunning) EmeraldTelemetry.copy(alpha = 0.16f) else Color(0xFF1C153A),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, if (alwaysReadyRunning) EmeraldTelemetry else NeuralViolet.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (alwaysReadyRunning) "Always-Ready \"Hey Ali\": ON" else "Always-Ready \"Hey Ali\": OFF",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (alwaysReadyRunning) EmeraldTelemetry else Color(0xFFF1F5F9),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (alwaysReadyRunning) "Tap to Pause" else "Tap to Enable",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ArcCyan
+                )
+            }
+        }
+
+        val itemsList = listOf(
+            Triple(Icons.Rounded.Bolt, "Control Deck & Routines", onOpenControl),
+            Triple(Icons.Rounded.Radar, "Sixth Sense Radar", onOpenRadar),
+            Triple(Icons.Rounded.Explore, "Sahi Raah Life Compass", onOpenCompass),
+            Triple(Icons.Rounded.RemoveRedEye, "Offline Camera Vision AI", onOpenOfflineVision),
+            Triple(Icons.Rounded.Share, "Social Poster & Image Studio", onOpenSocialPoster),
+            Triple(Icons.Rounded.Newspaper, "Live Free News Hub", onOpenNews),
+            Triple(Icons.Rounded.PhoneInTalk, "AI Call Receptionist", onOpenCallAssistant),
+            Triple(Icons.Rounded.Psychology, "Memory & Notes Vault", onOpenMemory)
+        )
+        itemsList.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { (icon, title, action) ->
+                    Surface(
+                        onClick = action,
+                        color = Color(0xFF191334),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.35f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(icon, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFF1F5F9),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+    }
+}
+
+@Composable
+internal fun SuggestionsStrip(
     suggestions: List<String>,
     onSuggestionClick: (String) -> Unit
 ) {
@@ -822,86 +1289,115 @@ private fun CommandInputDock(
     }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = NeuralViolet,
-        unfocusedBorderColor = NeuralViolet.copy(alpha = 0.45f),
-        focusedContainerColor = HudSurface.copy(alpha = 0.76f),
-        unfocusedContainerColor = HudSurface.copy(alpha = 0.70f)
+        focusedBorderColor = Color.Transparent,
+        unfocusedBorderColor = Color.Transparent,
+        focusedContainerColor = Color.Transparent,
+        unfocusedContainerColor = Color.Transparent
     )
 
-    Row(
+    Surface(
+        color = Color(0xFF131029).copy(alpha = 0.92f),
+        shape = RoundedCornerShape(28.dp),
+        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.40f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(top = 4.dp)
     ) {
-        IconButton(
-            onClick = onPickPhoto,
+        Row(
             modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(HudSurface.copy(alpha = 0.76f))
-                .testTag("photo_analyze_button")
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ImageSearch,
-                contentDescription = "Analyze photo with ALI Vision",
-                tint = ArcCyan
-            )
-        }
-
-        OutlinedTextField(
-            value = inputText,
-            onValueChange = { inputText = it },
-            placeholder = {
-                Text(
-                    text = "बोलें या टाइप करें (Hindi / English / Hinglish)...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            IconButton(
+                onClick = onPickPhoto,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF251B48))
+                    .testTag("photo_analyze_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Analyze photo with ALI Vision",
+                    tint = Color(0xFFA855F7)
                 )
-            },
-            singleLine = true,
-            keyboardOptions = remember { KeyboardOptions(imeAction = ImeAction.Send) },
-            keyboardActions = remember {
-                KeyboardActions(
-                    onSend = {
+            }
+
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = {
+                    Text(
+                        text = "Ask me anything...",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = EditorialSerifFont,
+                            fontStyle = FontStyle.Italic,
+                            fontSize = 16.sp
+                        ),
+                        color = Color(0xFF9E97BE),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = remember { KeyboardOptions(imeAction = ImeAction.Send) },
+                keyboardActions = remember {
+                    KeyboardActions(
+                        onSend = {
+                            val trimmed = inputText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                inputText = ""
+                                onSubmitText(trimmed, null)
+                            }
+                        }
+                    )
+                },
+                colors = textFieldColors,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("command_input")
+            )
+
+            val canSend = inputText.isNotBlank() && !isThinking
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .padding(2.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = if (canSend) {
+                                listOf(Color(0xFF8B5CF6), Color(0xFF6D28D9))
+                            } else {
+                                listOf(Color(0xFF6D48D8), Color(0xFF5333A6))
+                            }
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                IconButton(
+                    onClick = {
                         val trimmed = inputText.trim()
                         if (trimmed.isNotEmpty()) {
                             inputText = ""
                             onSubmitText(trimmed, null)
                         }
-                    }
-                )
-            },
-            shape = RoundedCornerShape(24.dp),
-            colors = textFieldColors,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("command_input")
-        )
-
-        val canSend = inputText.isNotBlank()
-        IconButton(
-            onClick = {
-                val trimmed = inputText.trim()
-                if (trimmed.isNotEmpty()) {
-                    inputText = ""
-                    onSubmitText(trimmed, null)
+                    },
+                    enabled = inputText.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("send_command_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send command to ALI AI",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-            },
-            enabled = canSend,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(if (canSend) ArcCyan else HudSurfaceElevated)
-                .testTag("send_command_button")
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = "Send command to ALI AI",
-                tint = if (canSend) DeepObsidian else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            }
         }
     }
 }
@@ -930,8 +1426,8 @@ private fun LeonOrbHeader(
         label = "orb_rotation"
     )
     val pulseState: State<Float> = infiniteTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.06f,
+        initialValue = 0.90f,
+        targetValue = 1.07f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1400),
             repeatMode = RepeatMode.Reverse
@@ -942,143 +1438,194 @@ private fun LeonOrbHeader(
     val effectiveState = if (isThinking) VoiceOrbState.PROCESSING else orbState
     val statusText = when (effectiveState) {
         VoiceOrbState.IDLE -> when {
-            continuousConversationActive -> "CONTINUOUS ON — बोलिए (TAP TO STOP)"
-            alwaysReadyRunning -> "HEY ALI READY"
-            else -> "TAP TO START"
+            continuousConversationActive -> "Listening..."
+            alwaysReadyRunning -> "Hey Ali Ready"
+            else -> "Tap to Talk"
         }
-        VoiceOrbState.WAKE_LISTENING -> if (continuousConversationActive) {
-            "CONTINUOUS ON — बोलिए (TAP ORB TO STOP)"
-        } else {
-            "LISTENING: \"HEY ALI\""
-        }
-        VoiceOrbState.ACTIVE_LISTENING -> if (continuousConversationActive) {
-            "CONTINUOUS ON — बोलिए (TAP ORB TO STOP)"
-        } else {
-            "LISTENING BOSS..."
-        }
-        VoiceOrbState.PROCESSING -> "ALI AI THINKING..."
-        VoiceOrbState.SPEAKING -> "ALI AI SPEAKING..."
+        VoiceOrbState.WAKE_LISTENING -> if (continuousConversationActive) "Listening..." else "Hey Ali Ready"
+        VoiceOrbState.ACTIVE_LISTENING -> "Listening..."
+        VoiceOrbState.PROCESSING -> "Thinking..."
+        VoiceOrbState.SPEAKING -> "Speaking..."
     }
 
     if (!compactMode) {
-        Surface(
-            color = HudSurface.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.52f)),
-            modifier = modifier.fillMaxWidth()
+        BoxWithConstraints(
+            modifier = modifier.fillMaxSize()
         ) {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize()
+            val tightHeight = maxHeight < 290.dp
+            val orbDiameter = if (tightHeight) 82.dp else 112.dp
+            val waveHeight = if (tightHeight) 140.dp else 210.dp
+
+            // Hero Cosmic Aurora Profile Artwork blended seamlessly into dark obsidian backdrop
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(maxHeight - if (tightHeight) 42.dp else 56.dp)
+                    .align(Alignment.TopCenter)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             ) {
-                val tightHeight = maxHeight < 175.dp
                 Image(
-                    painter = painterResource(id = R.drawable.img_leon_home_profile_1796169266584),
-                    contentDescription = "ALI AI Futuristic Profile Artwork",
+                    painter = painterResource(id = R.drawable.img_leon_profile_aurora_1796914664865),
+                    contentDescription = "ALI AI Cosmic Aurora Profile Background",
                     contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
+                    alignment = Alignment.Center,
                     modifier = Modifier.fillMaxSize()
                 )
 
+                // Soft dark edge fade + flowing luminous purple light waves
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
+                        .drawWithCache {
+                            val bgDark = Color(0xFF070514)
+                            val topFade = Brush.verticalGradient(
                                 colors = listOf(
-                                    DeepObsidian.copy(alpha = 0.22f),
+                                    bgDark.copy(alpha = 0.72f),
                                     Color.Transparent,
                                     Color.Transparent,
-                                    DeepObsidian.copy(alpha = 0.88f)
+                                    bgDark.copy(alpha = 0.96f)
                                 )
                             )
-                        )
+                            val leftFade = Brush.horizontalGradient(
+                                colors = listOf(bgDark.copy(alpha = 0.65f), Color.Transparent),
+                                startX = 0f,
+                                endX = size.width * 0.24f
+                            )
+                            val rightFade = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, bgDark.copy(alpha = 0.65f)),
+                                startX = size.width * 0.76f,
+                                endX = size.width
+                            )
+
+                            val waveY = size.height * 0.74f
+                            val wavePath1 = Path().apply {
+                                moveTo(0f, waveY)
+                                cubicTo(
+                                    size.width * 0.26f, waveY - 56f,
+                                    size.width * 0.62f, waveY + 48f,
+                                    size.width, waveY - 24f
+                                )
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            val wavePath2 = Path().apply {
+                                moveTo(0f, waveY + 18f)
+                                cubicTo(
+                                    size.width * 0.32f, waveY + 62f,
+                                    size.width * 0.70f, waveY - 46f,
+                                    size.width, waveY + 14f
+                                )
+                                lineTo(size.width, size.height)
+                                lineTo(0f, size.height)
+                                close()
+                            }
+                            val waveStroke1 = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                            val waveStroke2 = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                            val waveFill = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF8B5CF6).copy(alpha = 0.28f),
+                                    bgDark.copy(alpha = 0.96f)
+                                ),
+                                startY = waveY - 40f,
+                                endY = size.height
+                            )
+                            val waveGlowBrush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF7C3AED).copy(alpha = 0.45f),
+                                    Color(0xFFC084FC).copy(alpha = 0.85f),
+                                    ArcCyan.copy(alpha = 0.55f),
+                                    Color(0xFF7C3AED).copy(alpha = 0.45f)
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(brush = topFade)
+                                drawRect(brush = leftFade)
+                                drawRect(brush = rightFade)
+                                drawPath(path = wavePath1, brush = waveFill)
+                                drawPath(path = wavePath1, brush = waveGlowBrush, style = waveStroke1)
+                                drawPath(path = wavePath2, brush = waveGlowBrush, style = waveStroke2)
+                            }
+                        }
                 )
 
-                // Top header bar: ALI AI branding with verified badge
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(horizontal = 14.dp, vertical = if (tightHeight) 6.dp else 10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = "ALI AI",
-                            style = if (tightHeight) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                            color = ArcCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.Verified,
-                            contentDescription = "Verified AI Profile",
-                            tint = ArcCyan,
-                            modifier = Modifier.size(if (tightHeight) 16.dp else 20.dp)
-                        )
-                    }
-                    if (ownerName.isNotBlank() && !tightHeight) {
-                        Text(
-                            text = "CREATOR: $ownerName",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EmeraldTelemetry,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("hud_owner_badge")
-                        )
-                    }
-                }
-
-                // Bottom-center glowing Voice Orb, status & tagline over hero profile scene
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .padding(
-                            bottom = if (tightHeight) 6.dp else 10.dp,
-                            start = 12.dp,
-                            end = 12.dp
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (tightHeight) 2.dp else 4.dp)
-                ) {
-                    VoiceOrbButton(
-                        orbSize = if (tightHeight) 68.dp else 104.dp,
-                        rotationAngle = rotationState.value,
-                        pulseScale = pulseState.value,
-                        continuousConversationActive = continuousConversationActive,
-                        onOrbClick = onOrbClick
+                if (!tightHeight) {
+                    Text(
+                        text = "Hi,\nI'm ALI\n♡",
+                        fontFamily = CaveatScriptFont,
+                        fontSize = 19.sp,
+                        lineHeight = 22.sp,
+                        color = Color(0xFFF5F3FF).copy(alpha = 0.94f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 10.dp, top = 24.dp)
+                            .rotate(-8f)
                     )
                     Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (effectiveState == VoiceOrbState.ACTIVE_LISTENING || continuousConversationActive) {
-                            EmeraldTelemetry
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        text = "Always\nHere\nFor You\n♡",
+                        fontFamily = CaveatScriptFont,
+                        fontSize = 17.sp,
+                        lineHeight = 19.sp,
+                        color = Color(0xFFEDE9FE).copy(alpha = 0.90f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = 10.dp, top = 16.dp)
+                            .rotate(8f)
+                    )
+                }
+            }
+
+            // Bottom-aligned Overlapping Circular Mic Talk Orb + "Tap to Talk" + Dotted Equalizer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (tightHeight) 2.dp else 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (tightHeight) 3.dp else 6.dp)
+            ) {
+                VoiceOrbButton(
+                    orbSize = orbDiameter,
+                    rotationAngle = rotationState.value,
+                    pulseScale = pulseState.value,
+                    continuousConversationActive = continuousConversationActive ||
+                        effectiveState == VoiceOrbState.ACTIVE_LISTENING,
+                    isActiveWave = effectiveState != VoiceOrbState.IDLE || continuousConversationActive,
+                    onOrbClick = onOrbClick
+                )
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = EditorialSerifFont,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = if (tightHeight) 16.sp else 20.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (effectiveState == VoiceOrbState.ACTIVE_LISTENING || continuousConversationActive) {
+                        EmeraldTelemetry
+                    } else {
+                        Color(0xFFF1F5F9)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                // Dotted equalizer waveform matching the screenshot
+                DottedEqualizerLine(
+                    pulseScale = pulseState.value,
+                    isActive = effectiveState != VoiceOrbState.IDLE || continuousConversationActive
+                )
+
+                if (partialTranscript.isNotBlank() && !tightHeight) {
+                    Text(
+                        text = "\"$partialTranscript\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ArcCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (!tightHeight) {
-                        Text(
-                            text = "DREAM BIG | THINK SMART  •  BE UNIQUE, BE YOURSELF",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ArcCyan.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (partialTranscript.isNotBlank() && !tightHeight) {
-                        Text(
-                            text = "\"$partialTranscript\"",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ArcCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }
@@ -1098,22 +1645,12 @@ private fun LeonOrbHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_leon_home_profile_1796169266584),
-                contentDescription = "ALI AI Companion Portrait",
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .border(1.5.dp, NeuralViolet.copy(alpha = 0.8f), CircleShape)
-            )
-
             VoiceOrbButton(
                 orbSize = 48.dp,
                 rotationAngle = rotationState.value,
                 pulseScale = pulseState.value,
                 continuousConversationActive = continuousConversationActive,
+                isActiveWave = effectiveState != VoiceOrbState.IDLE || continuousConversationActive,
                 onOrbClick = onOrbClick
             )
 
@@ -1163,11 +1700,53 @@ private fun LeonOrbHeader(
 }
 
 @Composable
+private fun DottedEqualizerLine(
+    pulseScale: Float,
+    isActive: Boolean
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 188.dp, height = 14.dp)
+            .drawWithCache {
+                val dotColor = if (isActive) ArcCyan else Color(0xFF7B6AA8)
+                val accentColor = if (isActive) EmeraldTelemetry else Color(0xFFA78BFA)
+                onDrawBehind {
+                    val count = 27
+                    val step = size.width / (count - 1).coerceAtLeast(1)
+                    val cy = size.height / 2f
+                    val mult = if (isActive) (0.7f + (pulseScale - 0.90f) * 4f) else 1f
+                    for (i in 0 until count) {
+                        val x = i * step
+                        val isBar = (i == 3 || i == 13 || i == 23)
+                        if (isBar) {
+                            val halfH = (5.dp.toPx() * mult).coerceAtMost(cy)
+                            drawLine(
+                                color = accentColor,
+                                start = Offset(x, cy - halfH),
+                                end = Offset(x, cy + halfH),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        } else {
+                            drawCircle(
+                                color = dotColor.copy(alpha = 0.72f),
+                                radius = 1.4.dp.toPx(),
+                                center = Offset(x, cy)
+                            )
+                        }
+                    }
+                }
+            }
+    )
+}
+
+@Composable
 private fun VoiceOrbButton(
     orbSize: androidx.compose.ui.unit.Dp,
     rotationAngle: Float,
     pulseScale: Float,
     continuousConversationActive: Boolean,
+    isActiveWave: Boolean = false,
     onOrbClick: () -> Unit
 ) {
     val ringGradient = remember(continuousConversationActive) {
@@ -1175,7 +1754,7 @@ private fun VoiceOrbButton(
             colors = if (continuousConversationActive) {
                 listOf(EmeraldTelemetry, ArcCyan, Color(0xFF64FFDA), EmeraldTelemetry)
             } else {
-                listOf(ArcCyan, NeuralViolet, Color(0xFFE040FB), ArcCyan)
+                listOf(Color(0xFFC084FC), Color(0xFFF472B6), ArcCyanSoftFallback, Color(0xFF8B5CF6), Color(0xFFC084FC))
             }
         )
     }
@@ -1192,170 +1771,74 @@ private fun VoiceOrbButton(
             .background(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        if (continuousConversationActive) Color(0xFF0E2C28) else Color(0xFF1D1344),
-                        DeepObsidian.copy(alpha = 0.96f)
+                        if (continuousConversationActive) Color(0xFF0E2C28) else Color(0xFF1F1642),
+                        Color(0xFF110C26)
                     )
                 ),
                 shape = CircleShape
             )
             .border(
-                width = 2.5.dp,
+                width = 4.dp,
                 brush = ringGradient,
                 shape = CircleShape
             )
             .clickable(onClick = onOrbClick)
             .semantics { contentDescription = accessibilityLabel }
             .drawWithCache {
-                val primaryColor = if (continuousConversationActive) EmeraldTelemetry else ArcCyan
-                val secondaryColor = if (continuousConversationActive) ArcCyan else Color(0xFFE040FB)
-                val tertiaryColor = if (continuousConversationActive) Color(0xFF64FFDA) else NeuralViolet
-
+                val primaryColor = if (continuousConversationActive) EmeraldTelemetry else Color(0xFFC084FC)
+                val secondaryColor = if (continuousConversationActive) ArcCyan else Color(0xFF7C3AED)
                 val outerGlowBrush = Brush.radialGradient(
                     colors = listOf(
-                        tertiaryColor.copy(alpha = 0.48f),
-                        primaryColor.copy(alpha = 0.22f),
+                        primaryColor.copy(alpha = if (isActiveWave) 0.42f else 0.24f),
+                        secondaryColor.copy(alpha = 0.14f),
                         Color.Transparent
                     )
                 )
-                val coreGlowBrush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.92f),
-                        primaryColor.copy(alpha = 0.85f),
-                        secondaryColor.copy(alpha = 0.45f),
-                        Color.Transparent
-                    ),
-                    radius = (size.minDimension / 2f) * 0.36f
-                )
-
-                val outerArcStroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                val midArcStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                val innerArcStroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                val dashedStroke = Stroke(
-                    width = 1.5.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 12f), 0f)
-                )
-
+                val innerTrackStroke = Stroke(width = 1.5.dp.toPx())
+                val outerArcStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                 val centerOffset = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = (size.minDimension / 2f) * 0.88f
-
-                val outerArcOffset = Offset(centerOffset.x - baseRadius * 0.88f, centerOffset.y - baseRadius * 0.88f)
-                val outerArcSize = Size(baseRadius * 1.76f, baseRadius * 1.76f)
-
-                val midRadius = baseRadius * 0.68f
-                val midArcOffset = Offset(centerOffset.x - midRadius, centerOffset.y - midRadius)
-                val midArcSize = Size(midRadius * 2f, midRadius * 2f)
-
-                val innerRadius = baseRadius * 0.46f
-                val innerArcOffset = Offset(centerOffset.x - innerRadius, centerOffset.y - innerRadius)
-                val innerArcSize = Size(innerRadius * 2f, innerRadius * 2f)
-
-                val nodeRadius = 3.2.dp.toPx()
+                val baseRadius = (size.minDimension / 2f) * 0.78f
+                val arcOffset = Offset(centerOffset.x - baseRadius, centerOffset.y - baseRadius)
+                val arcSize = Size(baseRadius * 2f, baseRadius * 2f)
 
                 onDrawBehind {
-                    val r = baseRadius * pulseScale
-                    drawCircle(brush = outerGlowBrush, radius = r)
-
-                    // Subtle rotating dashed outer orbital ring
-                    rotate(rotationAngle * 0.5f, pivot = centerOffset) {
-                        drawCircle(
-                            color = primaryColor.copy(alpha = 0.42f),
-                            radius = baseRadius * 0.94f,
-                            style = dashedStroke,
-                            center = centerOffset
-                        )
-                    }
-
-                    // Layer 1: Three clockwise glowing energy arcs
-                    rotate(rotationAngle, pivot = centerOffset) {
-                        for (deg in listOf(0f, 120f, 240f)) {
-                            drawArc(
-                                color = primaryColor,
-                                startAngle = deg,
-                                sweepAngle = 72f,
-                                useCenter = false,
-                                topLeft = outerArcOffset,
-                                size = outerArcSize,
-                                style = outerArcStroke
-                            )
+                    drawCircle(brush = outerGlowBrush, radius = (size.minDimension / 2f) * pulseScale)
+                    drawCircle(
+                        color = primaryColor.copy(alpha = 0.25f),
+                        radius = baseRadius,
+                        style = innerTrackStroke,
+                        center = centerOffset
+                    )
+                    if (isActiveWave || continuousConversationActive) {
+                        rotate(rotationAngle, pivot = centerOffset) {
+                            for (deg in listOf(0f, 180f)) {
+                                drawArc(
+                                    color = primaryColor,
+                                    startAngle = deg,
+                                    sweepAngle = 70f,
+                                    useCenter = false,
+                                    topLeft = arcOffset,
+                                    size = arcSize,
+                                    style = outerArcStroke
+                                )
+                            }
                         }
                     }
-
-                    // Layer 2: Counter-rotating neon violet/magenta gyroscope arcs
-                    rotate(-rotationAngle * 1.5f, pivot = centerOffset) {
-                        drawArc(
-                            color = secondaryColor,
-                            startAngle = 20f,
-                            sweepAngle = 115f,
-                            useCenter = false,
-                            topLeft = midArcOffset,
-                            size = midArcSize,
-                            style = midArcStroke
-                        )
-                        drawArc(
-                            color = tertiaryColor,
-                            startAngle = 200f,
-                            sweepAngle = 115f,
-                            useCenter = false,
-                            topLeft = midArcOffset,
-                            size = midArcSize,
-                            style = midArcStroke
-                        )
-                    }
-
-                    // Layer 3: Fast-spinning inner core ring with 3 glowing orbital nodes
-                    rotate(rotationAngle * 2f, pivot = centerOffset) {
-                        drawCircle(
-                            color = primaryColor.copy(alpha = 0.35f),
-                            radius = innerRadius,
-                            style = innerArcStroke,
-                            center = centerOffset
-                        )
-                        drawArc(
-                            color = Color.White.copy(alpha = 0.85f),
-                            startAngle = 0f,
-                            sweepAngle = 60f,
-                            useCenter = false,
-                            topLeft = innerArcOffset,
-                            size = innerArcSize,
-                            style = innerArcStroke
-                        )
-                        drawArc(
-                            color = primaryColor,
-                            startAngle = 180f,
-                            sweepAngle = 60f,
-                            useCenter = false,
-                            topLeft = innerArcOffset,
-                            size = innerArcSize,
-                            style = innerArcStroke
-                        )
-                        drawCircle(
-                            color = Color.White,
-                            radius = nodeRadius,
-                            center = Offset(centerOffset.x + midRadius, centerOffset.y)
-                        )
-                        drawCircle(
-                            color = primaryColor,
-                            radius = nodeRadius,
-                            center = Offset(centerOffset.x - midRadius, centerOffset.y)
-                        )
-                    }
-
-                    // Pulsing holographic energy core at center
-                    drawCircle(
-                        brush = coreGlowBrush,
-                        radius = baseRadius * 0.30f * pulseScale,
-                        center = centerOffset
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.90f),
-                        radius = baseRadius * 0.11f * pulseScale,
-                        center = centerOffset
-                    )
                 }
             }
-            .testTag("voice_orb_button")
-    )
+            .testTag("voice_orb_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Mic,
+            contentDescription = accessibilityLabel,
+            tint = if (continuousConversationActive) EmeraldTelemetry else Color(0xFFD6CCFF),
+            modifier = Modifier.size(orbSize * 0.34f)
+        )
+    }
 }
+
+private val ArcCyanSoftFallback = Color(0xFF7CEEFF)
 
 @Composable
 private fun PendingConfirmationCard(

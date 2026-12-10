@@ -43,6 +43,7 @@ import com.example.ai.PublicKnowledgeFallback
 import com.example.audio.HumanNeuralVoiceEngine
 import com.example.audio.LeonSpeaker
 import com.example.audio.SilentSpeechAudioGate
+import com.example.audio.SilentVoiceCaptureEngine
 import com.example.automation.LeonActionExecutor
 import com.example.core.LeonRuntimePrefs
 import com.example.data.ActionType
@@ -72,7 +73,7 @@ private const val TAG = "LeonVoiceService"
 private const val CHANNEL_ID = "leon_always_ready_channel"
 private const val NOTIFICATION_ID = 7001
 private const val WAKELOCK_TAG = "leon:LockScreenAssistantLock"
-private const val LISTEN_WATCHDOG_MS = 10_000L
+private const val LISTEN_WATCHDOG_MS = 22_000L
 private const val TTS_WATCHDOG_MS = 12_000L
 
 class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
@@ -290,7 +291,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     private val repository by lazy {
         LeonRepository(LeonDatabase.getInstance(applicationContext), applicationContext)
     }
-    private val aliBrain by lazy { AliAiBrain() }
+    private val aliBrain: com.example.ai.AiRepository by lazy {
+        AliAiBrain()
+    }
     private val executor by lazy { LeonActionExecutor(applicationContext) }
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -989,12 +992,90 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
 
         // In 24/7 idle or continuous follow-up mode, wait silently via AudioRecord VAD so SpeechRecognizer never beeps ("tuk-tuk") in a loop!
         val shouldUseSilentVad = alwaysReadyMode && !bypassVadOnce
+        val wasPrewarmedFromVad = bypassVadOnce
         bypassVadOnce = false
         if (shouldUseSilentVad) {
             startSilentVoiceActivityWait()
             return
         }
 
+        val preferOffline = useOfflineRecognizerNext || !isNetworkConnectedFast()
+        useOfflineRecognizerNext = false
+
+        if (!preferOffline && SilentVoiceCaptureEngine.isNetworkConnected(applicationContext)) {
+            stopRecognizerInternal()
+            if (awaitingActiveCommand) {
+                LeonMusicEngine.setDucked(true)
+            }
+            val startedSilent = SilentVoiceCaptureEngine.startCapture(
+                context = applicationContext,
+                preferredLocaleTag = currentLanguage.localeTag,
+                prewarmedSpeechDetected = wasPrewarmedFromVad,
+                onReady = {
+                    isListening = true
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                    VoiceServiceBridge.setOrbState(
+                        if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING
+                        else VoiceOrbState.WAKE_LISTENING
+                    )
+                },
+                onSpeechStarted = {
+                    LeonMusicEngine.setDucked(true)
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                },
+                onSpeechEnded = {
+                    isListening = false
+                    VoiceServiceBridge.setPartialTranscript("समझ रही हूँ...")
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                },
+                onResult = { spoken ->
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    isListening = false
+                    LeonMusicEngine.setDucked(false)
+                    VoiceServiceBridge.setPartialTranscript("")
+                    handleSpokenText(spoken)
+                },
+                onNoSpeech = {
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    isListening = false
+                    LeonMusicEngine.setDucked(false)
+                    VoiceServiceBridge.setPartialTranscript("")
+                    if (alwaysReadyMode) {
+                        if (!VoiceServiceBridge.continuousConversationActive.value) {
+                            awaitingActiveCommand = false
+                        }
+                        if (!lockScreenModeEnabled && isDeviceLocked()) {
+                            VoiceServiceBridge.setOrbState(VoiceOrbState.IDLE)
+                        } else {
+                            VoiceServiceBridge.setOrbState(
+                                if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
+                            )
+                            scheduleListen(400L)
+                        }
+                    } else {
+                        awaitingActiveCommand = false
+                        VoiceServiceBridge.setOrbState(VoiceOrbState.IDLE)
+                    }
+                },
+                onFallbackToSystemRecognizer = {
+                    mainHandler.removeCallbacks(listenWatchdogRunnable)
+                    isListening = false
+                    startSystemSpeechRecognizerInternal(preferOffline = false)
+                }
+            )
+            if (startedSilent) {
+                mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                return
+            }
+        }
+
+        startSystemSpeechRecognizerInternal(preferOffline = preferOffline)
+    }
+
+    private fun startSystemSpeechRecognizerInternal(preferOffline: Boolean = false) {
         val canOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         val canStandard = SpeechRecognizer.isRecognitionAvailable(this)
@@ -1019,15 +1100,14 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        val preferOffline = useOfflineRecognizerNext || !canStandard || !isNetworkConnectedFast()
-        useOfflineRecognizerNext = false
+        val effectiveOffline = preferOffline || !canStandard || !isNetworkConnectedFast()
 
         try {
             stopRecognizerInternal()
             if (awaitingActiveCommand) {
                 LeonMusicEngine.setDucked(true)
             }
-            val recognizer = if (preferOffline && canOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val recognizer = if (effectiveOffline && canOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             } else {
                 SpeechRecognizer.createSpeechRecognizer(this)
@@ -1071,7 +1151,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
 
                     if (alwaysReadyMode) {
-                        if (isRetryableRecognizerError && !preferOffline && (canOnDevice || canStandard)) {
+                        if (isRetryableRecognizerError && !effectiveOffline && (canOnDevice || canStandard)) {
                             useOfflineRecognizerNext = true
                             VoiceServiceBridge.setOrbState(
                                 if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
@@ -1115,7 +1195,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                             scheduleListen(backoff)
                         }
                     } else {
-                        if (isRetryableRecognizerError && !preferOffline && (canOnDevice || canStandard)) {
+                        if (isRetryableRecognizerError && !effectiveOffline && (canOnDevice || canStandard)) {
                             useOfflineRecognizerNext = true
                             VoiceServiceBridge.setOrbState(VoiceOrbState.ACTIVE_LISTENING)
                             scheduleListen(250L)
@@ -1211,7 +1291,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3200L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-                if (preferOffline) {
+                if (effectiveOffline) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
             }
@@ -1425,13 +1505,13 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
                     val failText = if (lang == AssistantLanguage.ENGLISH) {
                         when {
-                            configIssue -> "Cloud AI is not authorized in this build yet."
+                            configIssue -> "Could not connect to Cloud AI right now (${AliAiBrain.describeError(err)})."
                             !telemetry.internetConnected -> "Your internet is off right now, so I couldn't look up that question. Please connect and ask again."
                             else -> "I couldn't reach the AI server right now. Could you please try asking again?"
                         }
                     } else {
                         when {
-                            configIssue -> "बॉस, इस बिल्ड में Cloud AI कॉन्फ़िग सेट नहीं है।"
+                            configIssue -> "बॉस, अभी Cloud AI से संपर्क नहीं हो पाया (${AliAiBrain.describeError(err)})।"
                             !telemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है, इसलिए आपके सवाल का सही जवाब नहीं खोज पाया। कृपया इंटरनेट चालू करके दोबारा पूछिए।"
                             else -> "बॉस, अभी AI सर्वर से सही जवाब नहीं मिल पाया — कृपया दोबारा पूछिए या नेटवर्क जांचें।"
                         }
@@ -1723,7 +1803,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 onPlaybackStarted = {
                     LeonMusicEngine.setTtsSpeaking(true)
                     VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
-                    val neuralWatchdogMs = (cleanedText.length * 110L).coerceIn(TTS_WATCHDOG_MS, 20_000L)
+                    val neuralWatchdogMs = (cleanedText.length * 140L).coerceIn(TTS_WATCHDOG_MS, 45_000L)
                     mainHandler.removeCallbacks(ttsWatchdogRunnable)
                     mainHandler.postDelayed(ttsWatchdogRunnable, neuralWatchdogMs)
                 },
@@ -1785,7 +1865,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             cleanedText
         }
 
-        val dynamicWatchdogMs = (spokenText.length * 95L).coerceIn(TTS_WATCHDOG_MS, 20_000L)
+        val dynamicWatchdogMs = (spokenText.length * 110L).coerceIn(TTS_WATCHDOG_MS, 45_000L)
         mainHandler.removeCallbacks(ttsWatchdogRunnable)
         mainHandler.postDelayed(ttsWatchdogRunnable, dynamicWatchdogMs)
 
@@ -1928,11 +2008,11 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     private fun stopRecognizerInternal() {
         mainHandler.removeCallbacks(listenWatchdogRunnable)
         stopSilentVad()
-        if (isListening || speechRecognizer != null) {
+        SilentVoiceCaptureEngine.cancel()
+        if (speechRecognizer != null) {
             SilentSpeechAudioGate.suppressMicStopBeep(applicationContext)
         }
         try {
-            speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         } catch (_: Exception) {
         }

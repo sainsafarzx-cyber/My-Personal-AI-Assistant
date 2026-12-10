@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiRepository
 import com.example.ai.AliAiBrain
 import com.example.ai.CallReceptionistEngine
 import com.example.ai.HumanWisdomEngine
@@ -92,7 +93,7 @@ private const val STOP_TIMEOUT_MILLIS = 5000L
 
 class LeonViewModel(
     private val repository: LeonRepository,
-    private val aliBrain: AliAiBrain,
+    private val aliBrain: AiRepository,
     private val executor: LeonActionExecutor,
     private val appContext: Context,
     private val cloudSync: FirebaseCloudSync? = null
@@ -706,7 +707,7 @@ class LeonViewModel(
                         val failText = if (lang == AssistantLanguage.ENGLISH) {
                             when {
                                 configIssue ->
-                                    "Cloud AI is not authorized in this build yet, so I couldn't answer that question accurately. Please check Firebase App Check configuration."
+                                    "Could not reach Cloud AI right now ($msg). Please check your internet or restart the app."
                                 !latestTelemetry.internetConnected ->
                                     "Your phone's internet is currently off, so I couldn't look up the answer to your question. Please connect to the internet and ask again."
                                 else ->
@@ -715,7 +716,7 @@ class LeonViewModel(
                         } else {
                             when {
                                 configIssue ->
-                                    "बॉस, इस बिल्ड में Cloud AI की अनुमति सेट नहीं है, इसलिए अभी इस सवाल का सही जवाब नहीं मिल पाया।"
+                                    "बॉस, अभी Cloud AI से संपर्क नहीं हो पाया ($msg)। कृपया इंटरनेट जांचें या दुबारा कोशिश करें।"
                                 !latestTelemetry.internetConnected ->
                                     "बॉस, अभी इंटरनेट बंद है, इसलिए आपके सवाल का सही जवाब नहीं खोज पाया। कृपया इंटरनेट चालू करके दोबारा पूछिए।"
                                 else ->
@@ -731,13 +732,13 @@ class LeonViewModel(
                         if (speakResponse && _voiceRepliesEnabled.value) {
                             val spokenNotice = if (lang == AssistantLanguage.ENGLISH) {
                                 when {
-                                    configIssue -> "Cloud AI is not configured in this build."
+                                    configIssue -> "Could not connect to Cloud AI right now."
                                     !latestTelemetry.internetConnected -> "Your internet is off right now. Please connect and ask again."
                                     else -> "I couldn't reach the AI server right now. Please try asking again."
                                 }
                             } else {
                                 when {
-                                    configIssue -> "बॉस, इस बिल्ड में क्लाउड AI की अनुमति सेट नहीं है।"
+                                    configIssue -> "बॉस, अभी क्लाउड AI से संपर्क नहीं हो पाया।"
                                     !latestTelemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है — कृपया इंटरनेट चालू करके दोबारा पूछिए।"
                                     else -> "बॉस, अभी AI सर्वर से जवाब नहीं मिला — कृपया दोबारा पूछिए।"
                                 }

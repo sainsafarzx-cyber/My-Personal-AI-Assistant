@@ -21,6 +21,14 @@ val JetBrainsMonoFont = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
+val CaveatScriptFont = FontFamily(
+    Font(R.font.caveat, FontWeight.Normal)
+)
+
+val EditorialSerifFont = FontFamily(
+    Font(R.font.cormorant_garamond, FontWeight.Normal)
+)
+
 val Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = OrbitronDisplayFont,

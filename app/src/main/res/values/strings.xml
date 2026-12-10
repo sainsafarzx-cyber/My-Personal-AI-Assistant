@@ -18,4 +18,5 @@
     <string name="call_screening_label">ALI AI Call Receptionist</string>
     <string name="call_channel_name">ALI AI Call Receptionist</string>
     <string name="call_channel_desc">Hands-free AI receptionist for unanswered incoming calls</string>
+    <string name="ai_sample_mode_notice">Sample Mode • Live AI features require Firebase</string>
 </resources>

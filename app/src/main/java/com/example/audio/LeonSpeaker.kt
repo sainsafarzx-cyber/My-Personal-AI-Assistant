@@ -24,7 +24,7 @@ import java.util.Locale
 
 private const val TAG = "LeonSpeaker"
 private const val UTTERANCE_WATCHDOG_MIN_MS = 8_000L
-private const val UTTERANCE_WATCHDOG_MAX_MS = 18_000L
+private const val UTTERANCE_WATCHDOG_MAX_MS = 45_000L
 
 /**
  * Eagerly initialized, non-blocking foreground Text-to-Speech engine for LEON AI.
@@ -516,9 +516,10 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         }
         // Prefer sweeter, natural bright female Google TTS voices slightly higher for freshness
         if (lowerName.contains("hi-in-x-hia") || lowerName.contains("hi-in-x-hic") ||
-            lowerName.contains("en-in-x-ena") || lowerName.contains("en-in-x-enc")
+            lowerName.contains("en-in-x-ena") || lowerName.contains("en-in-x-enc") ||
+            lowerName.contains("network") || lowerName.contains("neural") || lowerName.contains("wavenet")
         ) {
-            score += 25
+            score += 35
         }
         if (descriptor.locale.country.equals(candidateLocale.country, ignoreCase = true) &&
             candidateLocale.country.isNotBlank()
@@ -526,12 +527,12 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
             score += 30
         }
         if (!descriptor.isNetworkRequired) {
-            score += 25
+            score += 5
         }
         score += when {
-            descriptor.quality >= Voice.QUALITY_VERY_HIGH -> 45
-            descriptor.quality >= Voice.QUALITY_HIGH -> 35
-            descriptor.quality >= Voice.QUALITY_NORMAL -> 15
+            descriptor.quality >= Voice.QUALITY_VERY_HIGH -> 80
+            descriptor.quality >= Voice.QUALITY_HIGH -> 55
+            descriptor.quality >= Voice.QUALITY_NORMAL -> 20
             else -> 0
         }
         if (descriptor.latency <= Voice.LATENCY_NORMAL) {
@@ -541,18 +542,13 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
     }
 
     internal fun resolveEffectivePitch(basePitch: Float, confirmedFemaleVoice: Boolean): Float {
-        val clamped = basePitch.coerceIn(0.85f, 1.40f)
-        return if (confirmedFemaleVoice) {
-            clamped
-        } else {
-            // Add gentle brightness when device TTS uses an unlabelled/legacy fallback voice
-            (clamped + 0.06f).coerceIn(0.95f, 1.40f)
-        }
+        // Keep genuine natural vocal timbre without robotic formant pitch-shifting
+        return basePitch.coerceIn(0.90f, 1.15f)
     }
 
     internal fun resolveEffectiveSpeechRate(userSpeed: Float): Float {
-        // Subtle 1.04x lift gives a crisp, fresh, lively cadence without rushing words
-        return (userSpeed * 1.04f).coerceIn(0.65f, 2.0f)
+        // Natural conversational pacing (0.96x) avoids rushed, clipped robotic delivery
+        return (userSpeed * 0.96f).coerceIn(0.65f, 1.75f)
     }
 
     private val KNOWN_FEMALE_VOICE_TOKENS = listOf(

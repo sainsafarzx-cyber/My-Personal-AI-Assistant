@@ -24,7 +24,7 @@ object LeonRuntimePrefs {
     private const val KEY_HUMAN_NEURAL_VOICE_ENABLED = "human_neural_voice_enabled"
     private const val KEY_HUMAN_VOICE_PERSONA = "human_voice_persona"
 
-    const val DEFAULT_SWEET_VOICE_PITCH = 1.14f
+    const val DEFAULT_SWEET_VOICE_PITCH = 1.0f
     const val DEFAULT_HUMAN_VOICE_PERSONA = "Aoede"
     val SUPPORTED_HUMAN_VOICE_PERSONAS = listOf("Aoede", "Kore", "Leda")
 

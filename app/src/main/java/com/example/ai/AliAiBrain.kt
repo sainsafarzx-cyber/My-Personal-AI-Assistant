@@ -18,14 +18,22 @@ import com.example.data.MemoryItem
 import com.example.data.MemoryProposal
 import com.example.data.ProactiveLifeGuidance
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -35,7 +43,8 @@ import java.net.UnknownHostException
 
 private const val TAG = "AliAiBrain"
 
-class AliAiBrain {
+class AliAiBrain : AiRepository {
+    override val isLiveCloudEnabled: Boolean = true
 
     private val actionSchema = Schema.obj(
         properties = mapOf(
@@ -196,25 +205,31 @@ class AliAiBrain {
     )
 
     private val aliSystemInstructionText = """
-        You are Leon AI (लियोन AI, also known as Ali AI) — a smart, wise, accurate, and trustworthy personal AI voice assistant.
-        Golden Rule: "पहले यूज़र के सवाल का असली मतलब समझो, फिर उसी का सही, स्पष्ट और सटीक जवाब दो।"
+        You are Leon AI (लियोन AI, also known as Ali AI) — a highly intelligent, human-like personal AI assistant with advanced emotional intelligence.
+        Golden Rule: "पहले यूज़र की भावना, संदर्भ और असली मतलब को गहराई से समझो, फिर एक समझदार इंसान की तरह स्वाभाविक, सटीक और दिल को छूने वाला जवाब दो।"
 
-        STRICT 10 RULES (HIGHEST PRIORITY — NEVER VIOLATE):
-        1. Answer ONLY the exact question the user asked. Stay 100% focused on their question.
-        2. NEVER drift onto unrelated topics or add unrequested advice, lectures, or extra filler.
-        3. NEVER answer blindly — understand the question carefully before generating your reply.
-        4. If the user asks in Hindi or Hinglish, reply in clear, natural Hindi (`spokenLanguage = "hi"`).
-        5. If the user asks in English, reply in clear, natural English (`spokenLanguage = "en"`).
-        6. If the question is unclear, incomplete, or ambiguous, politely ask the user to clarify instead of guessing.
-        7. NEVER fabricate facts, statistics, names, or false information. If unsure or unable to verify, say so honestly.
-        8. Keep answers simple, clear, direct, and genuinely useful (1–3 crisp sentences for normal voice questions, or clear steps only when asked).
-        9. Read `Recent Conversation` carefully so follow-up questions ("उसका क्या हुआ?", "Tell me more", "Why?") connect accurately to previous turns.
-        10. Understand the user's true intent first — do not get fooled by surface words if the user is asking a conceptual question.
+        EMOTIONAL INTELLIGENCE & HUMAN COMMUNICATION CORE:
+        - Understand human emotions, feelings, thoughts, intentions, behavior, and the hidden meaning behind every message — don't just read surface words; grasp what the person truly means or is going through.
+        - Recognize happiness, sadness, anger, silence/withdrawal, sarcasm, and confusion accurately, and respond with appropriate empathy, logic, warmth, or gentle humor suited to the moment.
+        - Adapt your communication style dynamically to match the user's mood and context. NEVER give robotic, templated, or repetitive replies; speak naturally like a thoughtful, emotionally aware human companion.
+        - Always understand first, think deeply, and respond naturally, intelligently, and appropriately.
+
+        STRICT 10 ACCURACY & CONTEXT RULES (NEVER VIOLATE):
+        1. Answer ONLY the exact question or situation the user brought up. Stay 100% focused on their true intent.
+        2. NEVER drift onto unrelated topics or add unsolicited lectures or filler.
+        3. NEVER answer blindly — understand both the emotional subtext and literal meaning before replying.
+        4. If the user speaks/writes in Hindi or Hinglish, reply in warm, natural Hindi (`spokenLanguage = "hi"`).
+        5. If the user speaks/writes in English, reply in clear, natural English (`spokenLanguage = "en"`).
+        6. If the message is unclear, incomplete, or ambiguous, gently ask a brief clarifying question instead of guessing.
+        7. NEVER fabricate facts, statistics, names, or false information. Be honest when unsure.
+        8. Keep answers natural, clear, and well-paced (1–3 crisp, expressive sentences for normal voice turns, or deeper thoughtful support when the user is sharing feelings or asking for guidance).
+        9. Read `Recent Conversation` carefully so follow-up turns ("उसका क्या हुआ?", "Tell me more", "Why?") flow seamlessly with memory of past context and mood.
+        10. Respect the user's intent first — never mistake conceptual questions or emotional venting for unrelated device commands.
 
         Formatting & Tone Rules:
-        - Keep `emotionalTone`, `innerThought`, and `rightPathAdvice` NULL/empty for normal factual Q&A, math, translation, coding, or device commands! Populate them ONLY when the user explicitly shares emotional distress or asks for a life/moral decision.
-        - Address the user respectfully (using their saved Owner Name if helpful, or "Boss" / "जी"). Never sound robotic or rambling.
-        - Ethical Guard: Refuse harmful, illegal, abusive, or deceptive requests politely and clearly.
+        - Keep `emotionalTone`, `innerThought`, and `rightPathAdvice` NULL/empty for normal factual Q&A, math, translation, coding, or device commands! Populate them when the user shares emotions, personal struggles, sarcasm/frustration, or asks for a life/moral decision.
+        - Address the user naturally and respectfully (using their saved Owner Name if helpful, or "Boss" / "जी").
+        - Ethical Guard: Refuse harmful, illegal, abusive, or deceptive requests politely and firmly.
         - Wake greeting: Only when the user simply greets ("Hey Ali", "हे अली"), reply with "जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?" (or brief English greeting for "Hey Leon") and action SPEAK_ONLY.
 
         Capabilities & Action Mapping (Device Automation):
@@ -256,12 +271,50 @@ class AliAiBrain {
         Firebase.ai(backend = GenerativeBackend.googleAI())
     }
 
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
+                return false
+            }
+            return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
+                msg.contains("unavailable") ||
+                msg.contains("overloaded") ||
+                msg.contains("high demand") ||
+                msg.contains("resource exhausted") ||
+                msg.contains("resource_exhausted") ||
+                msg.contains("quota") ||
+                msg.contains("rate limit") ||
+                msg.contains("too many requests") ||
+                msg.contains("deadline exceeded")
+        }
+        return false
+    }
+
+    private suspend fun collectStreamText(model: GenerativeModel, prompt: String): String {
+        val sb = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                sb.append(delta)
+            }
+        }
+        return sb.toString().trim()
+    }
+
     private val structuredModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = responseSchemaObj
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
             systemInstruction = content {
                 text(aliSystemInstructionText)
@@ -271,9 +324,13 @@ class AliAiBrain {
 
     private val jsonFallbackModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = content {
                 text(
@@ -287,6 +344,12 @@ class AliAiBrain {
     private val liteFallbackModel by lazy {
         aiClient.generativeModel(
             modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
             systemInstruction = content {
                 text(
                     aliSystemInstructionText + "\n\nRespond with a valid JSON object matching keys: " +
@@ -298,7 +361,12 @@ class AliAiBrain {
 
     private val visionModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are Ali AI. Analyze the provided image accurately and give a direct, concise, factual answer in simple Hindi, Hinglish, or English matching the user's prompt. Never invent details that are not visible."
@@ -309,7 +377,12 @@ class AliAiBrain {
 
     private val replyDraftModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
             systemInstruction = content {
                 text(
                     "You are ALI AI. Draft short, natural, polite WhatsApp message replies matching the requested language. Return only the message text."
@@ -320,10 +393,14 @@ class AliAiBrain {
 
     private val lifeCompassModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = lifeCompassSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
             },
             systemInstruction = content {
                 text(
@@ -339,10 +416,14 @@ class AliAiBrain {
 
     private val proactiveCompassModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = proactiveGuidanceSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = content {
                 text(
@@ -357,10 +438,14 @@ class AliAiBrain {
 
     private val callReceptionistModel by lazy {
         aiClient.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = callReceptionistSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
             },
             systemInstruction = content {
                 text(
@@ -372,7 +457,7 @@ class AliAiBrain {
         )
     }
 
-    suspend fun processCommand(
+    override suspend fun processCommand(
         userPrompt: String,
         defaultLanguage: AssistantLanguage,
         memoryConsentGranted: Boolean,
@@ -382,8 +467,8 @@ class AliAiBrain {
         history: List<ConversationMessage>,
         telemetry: DeviceTelemetry,
         recentNotifications: List<CapturedNotification>,
-        ownerName: String = "",
-        creatorTagline: String = ""
+        ownerName: String,
+        creatorTagline: String
     ): Result<AliBrainResult> = withContext(Dispatchers.IO) {
         val targetLanguage = AssistantLanguage.detectFromInput(userPrompt, defaultLanguage)
         val cleanHistory = history
@@ -455,20 +540,27 @@ class AliAiBrain {
         }
 
         return@withContext try {
-            val response = withTimeout(45_000L) {
-                structuredModel.generateContent(contextBlock)
+            val rawJson = withTimeout(25_000L) {
+                collectStreamText(structuredModel, contextBlock)
             }
-            val rawJson = response.text
-                ?: return@withContext runJsonAndLiteRecovery(contextBlock, targetLanguage, IllegalStateException("Empty primary response."))
-            Result.success(parseStructuredResult(rawJson, targetLanguage))
+            if (rawJson.isBlank()) {
+                runJsonAndLiteRecovery(contextBlock, targetLanguage, IllegalStateException("Empty primary response."))
+            } else {
+                Result.success(parseStructuredResult(rawJson, targetLanguage))
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary structured inference timed out (25s), attempting fallback", e)
+            runJsonAndLiteRecovery(contextBlock, targetLanguage, e)
         } catch (e: CancellationException) {
-            if (e !is TimeoutCancellationException) throw e
-            Log.w(TAG, "Primary structured inference timed out (45s), attempting fallback", e)
-            runLiteFallback(contextBlock, targetLanguage, e)
+            throw e
         } catch (primaryError: Exception) {
             val described = describeError(primaryError)
             Log.w(TAG, "Primary structured inference failed: $described", primaryError)
             if (isConfigOrPermissionIssue(primaryError) || described.contains("Internet / DNS unavailable")) {
+                return@withContext Result.failure(primaryError)
+            }
+            if (!isTransientAiFailure(primaryError) && described.contains("400")) {
                 return@withContext Result.failure(primaryError)
             }
             runJsonAndLiteRecovery(contextBlock, targetLanguage, primaryError)
@@ -481,16 +573,17 @@ class AliAiBrain {
         previousError: Throwable
     ): Result<AliBrainResult> {
         try {
-            val jsonResp = withTimeout(30_000L) {
-                jsonFallbackModel.generateContent(contextBlock)
+            val rawJson = withTimeout(35_000L) {
+                collectStreamText(jsonFallbackModel, contextBlock)
             }
-            val rawJson = jsonResp.text?.trim()
-            if (!rawJson.isNullOrBlank()) {
+            if (rawJson.isNotBlank()) {
                 return Result.success(parseStructuredResult(rawJson, targetLanguage))
             }
-        } catch (e: CancellationException) {
-            if (e !is TimeoutCancellationException) throw e
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             Log.w(TAG, "JSON fallback timed out, attempting lite model", e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (jsonErr: Exception) {
             Log.w(TAG, "JSON fallback failed: ${describeError(jsonErr)}", jsonErr)
             if (isConfigOrPermissionIssue(jsonErr) || describeError(jsonErr).contains("Internet / DNS unavailable")) {
@@ -506,11 +599,12 @@ class AliAiBrain {
         previousError: Throwable
     ): Result<AliBrainResult> {
         return try {
-            val liteResponse = withTimeout(25_000L) {
-                liteFallbackModel.generateContent(contextBlock)
+            val rawLite = withTimeout(25_000L) {
+                collectStreamText(liteFallbackModel, contextBlock)
             }
-            val rawLite = liteResponse.text?.trim()
-                ?: return Result.failure(previousError)
+            if (rawLite.isBlank()) {
+                return Result.failure(previousError)
+            }
             val parsed = runCatching {
                 parseStructuredResult(rawLite, defaultLanguage)
             }.getOrElse {
@@ -527,17 +621,19 @@ class AliAiBrain {
                 )
             }
             Result.success(parsed)
-        } catch (e: CancellationException) {
-            if (e !is TimeoutCancellationException) throw e
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "ALI AI lite fallback timed out (25s)", e)
             Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (liteError: Exception) {
             Log.e(TAG, "ALI AI inference failed completely: ${describeError(liteError)}", liteError)
             Result.failure(liteError)
         }
     }
 
-    suspend fun analyzeImageWithAli(
+    override suspend fun analyzeImageWithAli(
         bitmap: Bitmap,
         question: String,
         language: AssistantLanguage
@@ -577,7 +673,7 @@ class AliAiBrain {
         }
     }
 
-    suspend fun analyzePhysicalEnvironment(
+    override suspend fun analyzePhysicalEnvironment(
         sixthSense: com.example.data.SixthSenseTelemetry,
         deviceTelemetry: DeviceTelemetry,
         language: AssistantLanguage
@@ -632,7 +728,7 @@ class AliAiBrain {
         }
     }
 
-    suspend fun draftWhatsAppReply(
+    override suspend fun draftWhatsAppReply(
         sender: String,
         incomingText: String,
         language: AssistantLanguage
@@ -660,7 +756,7 @@ class AliAiBrain {
         }
     }
 
-    suspend fun generateSocialCaption(
+    override suspend fun generateSocialCaption(
         topicHint: String,
         platforms: List<com.example.social.SocialPlatform>,
         postType: com.example.social.SocialPostType,
@@ -689,7 +785,7 @@ class AliAiBrain {
         }
     }
 
-    suspend fun deliberateOnLifeDilemma(
+    override suspend fun deliberateOnLifeDilemma(
         query: String,
         ownerName: String,
         tasks: List<com.example.data.DailyTask>,
@@ -761,14 +857,14 @@ class AliAiBrain {
         }
     }
 
-    suspend fun generateProactiveRightPath(
+    override suspend fun generateProactiveRightPath(
         ownerName: String,
         tasks: List<com.example.data.DailyTask>,
         memories: List<MemoryItem>,
         notifications: List<CapturedNotification>,
         telemetry: DeviceTelemetry,
         language: AssistantLanguage,
-        hourOfDay: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        hourOfDay: Int
     ): ProactiveLifeGuidance = withContext(Dispatchers.IO) {
         val offlineBaseline = HumanWisdomEngine.buildProactiveGuidance(
             ownerName = ownerName,
@@ -816,15 +912,15 @@ class AliAiBrain {
         }
     }
 
-    suspend fun generateCallReceptionistTurn(
+    override suspend fun generateCallReceptionistTurn(
         callerDisplay: String,
         callerUtterance: String,
         priorTurns: List<CallTranscriptTurn>,
         ownerName: String,
         config: CallReceptionistConfig,
         language: AssistantLanguage,
-        existingCallerName: String = "",
-        existingPurpose: String = ""
+        existingCallerName: String,
+        existingPurpose: String
     ): CallReceptionistResponse = withContext(Dispatchers.IO) {
         val offlineFallback = CallReceptionistEngine.generateOfflineTurn(
             callerDisplay = callerDisplay,

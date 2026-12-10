@@ -22,9 +22,9 @@ private const val TAG = "SilentSpeechAudioGate"
  */
 object SilentSpeechAudioGate {
 
-    private const val STOP_BEEP_SUPPRESS_WINDOW_MS = 480L
+    private const val STOP_BEEP_SUPPRESS_WINDOW_MS = 750L
     private const val LISTENING_WATCHDOG_TIMEOUT_MS = 15_000L
-    private const val STOP_WATCHDOG_TIMEOUT_MS = 1_800L
+    private const val STOP_WATCHDOG_TIMEOUT_MS = 2_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
@@ -37,10 +37,14 @@ object SilentSpeechAudioGate {
     private var didMuteMusic = false
     private var didMuteSystem = false
     private var didMuteNotification = false
+    private var didMuteAccessibility = false
+    private var didMuteDtmf = false
 
     private var savedMusicVolume: Int? = null
     private var savedSystemVolume: Int? = null
     private var savedNotificationVolume: Int? = null
+    private var savedAccessibilityVolume: Int? = null
+    private var savedDtmfVolume: Int? = null
 
     private val unmuteRunnable = Runnable {
         appContext?.let { restoreInternal(it) }
@@ -140,9 +144,13 @@ object SilentSpeechAudioGate {
             didMuteMusic = false
             didMuteSystem = false
             didMuteNotification = false
+            didMuteAccessibility = false
+            didMuteDtmf = false
             savedMusicVolume = null
             savedSystemVolume = null
             savedNotificationVolume = null
+            savedAccessibilityVolume = null
+            savedDtmfVolume = null
             muteEpoch = 0L
         }
     }
@@ -153,26 +161,27 @@ object SilentSpeechAudioGate {
 
         if (!didMuteMusic && !isStreamAlreadyMuted(am, AudioManager.STREAM_MUSIC)) {
             val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
-            if (muteStreamSafely(am, AudioManager.STREAM_MUSIC)) {
+            val adjusted = muteStreamSafely(am, AudioManager.STREAM_MUSIC)
+            val zeroed = if (prevVol != null && prevVol > 0) setVolumeSafely(am, AudioManager.STREAM_MUSIC, 0) else false
+            if (adjusted || zeroed) {
                 didMuteMusic = true
-                if (prevVol != null && prevVol > 0 && !isStreamAlreadyMuted(am, AudioManager.STREAM_MUSIC)) {
-                    if (setVolumeSafely(am, AudioManager.STREAM_MUSIC, 0)) {
-                        savedMusicVolume = prevVol
-                    }
+                if (zeroed && prevVol != null && prevVol > 0) {
+                    savedMusicVolume = prevVol
                 }
             }
         }
         if (!didMuteSystem && !isStreamAlreadyMuted(am, AudioManager.STREAM_SYSTEM)) {
             val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_SYSTEM) }.getOrNull()
-            if (muteStreamSafely(am, AudioManager.STREAM_SYSTEM)) {
+            val adjusted = muteStreamSafely(am, AudioManager.STREAM_SYSTEM)
+            val zeroed = if (prevVol != null && prevVol > 0 && canSafelyTouchNotificationStream(context)) {
+                setVolumeSafely(am, AudioManager.STREAM_SYSTEM, 0)
+            } else {
+                false
+            }
+            if (adjusted || zeroed) {
                 didMuteSystem = true
-                if (prevVol != null && prevVol > 0 &&
-                    canSafelyTouchNotificationStream(context) &&
-                    !isStreamAlreadyMuted(am, AudioManager.STREAM_SYSTEM)
-                ) {
-                    if (setVolumeSafely(am, AudioManager.STREAM_SYSTEM, 0)) {
-                        savedSystemVolume = prevVol
-                    }
+                if (zeroed && prevVol != null && prevVol > 0) {
+                    savedSystemVolume = prevVol
                 }
             }
         }
@@ -180,12 +189,36 @@ object SilentSpeechAudioGate {
             !isStreamAlreadyMuted(am, AudioManager.STREAM_NOTIFICATION)
         ) {
             val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrNull()
-            if (muteStreamSafely(am, AudioManager.STREAM_NOTIFICATION)) {
+            val adjusted = muteStreamSafely(am, AudioManager.STREAM_NOTIFICATION)
+            val zeroed = if (prevVol != null && prevVol > 0) setVolumeSafely(am, AudioManager.STREAM_NOTIFICATION, 0) else false
+            if (adjusted || zeroed) {
                 didMuteNotification = true
-                if (prevVol != null && prevVol > 0 && !isStreamAlreadyMuted(am, AudioManager.STREAM_NOTIFICATION)) {
-                    if (setVolumeSafely(am, AudioManager.STREAM_NOTIFICATION, 0)) {
-                        savedNotificationVolume = prevVol
-                    }
+                if (zeroed && prevVol != null && prevVol > 0) {
+                    savedNotificationVolume = prevVol
+                }
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !didMuteAccessibility && !isStreamAlreadyMuted(am, AudioManager.STREAM_ACCESSIBILITY)
+        ) {
+            val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_ACCESSIBILITY) }.getOrNull()
+            val adjusted = muteStreamSafely(am, AudioManager.STREAM_ACCESSIBILITY)
+            val zeroed = if (prevVol != null && prevVol > 0) setVolumeSafely(am, AudioManager.STREAM_ACCESSIBILITY, 0) else false
+            if (adjusted || zeroed) {
+                didMuteAccessibility = true
+                if (zeroed && prevVol != null && prevVol > 0) {
+                    savedAccessibilityVolume = prevVol
+                }
+            }
+        }
+        if (!didMuteDtmf && !isStreamAlreadyMuted(am, AudioManager.STREAM_DTMF)) {
+            val prevVol = runCatching { am.getStreamVolume(AudioManager.STREAM_DTMF) }.getOrNull()
+            val adjusted = muteStreamSafely(am, AudioManager.STREAM_DTMF)
+            val zeroed = if (prevVol != null && prevVol > 0) setVolumeSafely(am, AudioManager.STREAM_DTMF, 0) else false
+            if (adjusted || zeroed) {
+                didMuteDtmf = true
+                if (zeroed && prevVol != null && prevVol > 0) {
+                    savedDtmfVolume = prevVol
                 }
             }
         }
@@ -211,13 +244,25 @@ object SilentSpeechAudioGate {
                     unmuteStreamSafely(am, AudioManager.STREAM_NOTIFICATION)
                     savedNotificationVolume?.let { setVolumeSafely(am, AudioManager.STREAM_NOTIFICATION, it) }
                 }
+                if (didMuteAccessibility && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    unmuteStreamSafely(am, AudioManager.STREAM_ACCESSIBILITY)
+                    savedAccessibilityVolume?.let { setVolumeSafely(am, AudioManager.STREAM_ACCESSIBILITY, it) }
+                }
+                if (didMuteDtmf) {
+                    unmuteStreamSafely(am, AudioManager.STREAM_DTMF)
+                    savedDtmfVolume?.let { setVolumeSafely(am, AudioManager.STREAM_DTMF, it) }
+                }
             }
             didMuteMusic = false
             didMuteSystem = false
             didMuteNotification = false
+            didMuteAccessibility = false
+            didMuteDtmf = false
             savedMusicVolume = null
             savedSystemVolume = null
             savedNotificationVolume = null
+            savedAccessibilityVolume = null
+            savedDtmfVolume = null
             listeningSessionActive = false
             muteActive = false
         }

@@ -73,8 +73,18 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ALI AI").assertIsDisplayed()
         composeRule.onNodeWithText("अली • ALI AI").assertDoesNotExist()
+        composeRule.onNodeWithTag("hud_menu_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_settings_button").assertIsDisplayed()
         composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
         composeRule.onNodeWithTag("command_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_quick_chat").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_quick_image").assertIsDisplayed()
+        composeRule.onNodeWithTag("card_quick_write").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_hud").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_chat").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_center_orb").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_memory").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_security").assertIsDisplayed()
         composeRule.onNodeWithTag("hud_always_ready_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("emergency_stop_button").assertDoesNotExist()
         composeRule.onNodeWithTag("hud_chat_corner_toggle").assertDoesNotExist()
@@ -82,7 +92,10 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("chat_drawer_panel").assertDoesNotExist()
         composeRule.onNodeWithTag("welcome_start_button").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("nav_control").performClick()
+        // Open Features sheet from top-left Menu button -> Control Deck
+        composeRule.onNodeWithTag("hud_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Control Deck & Routines").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ALI AI CONTROL DECK").assertIsDisplayed()
         composeRule.onNodeWithText("SMARTPHONE CONTROLS").assertIsDisplayed()
@@ -90,7 +103,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("music_next_button").assertIsDisplayed()
         composeRule.onNodeWithTag("internet_toggle_button").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_radar").performClick()
+        // Navigate back Home, open Features sheet -> Sixth Sense Radar
+        composeRule.onNodeWithTag("nav_hud").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hud_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Sixth Sense Radar").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sixth_sense_title").assertIsDisplayed()
         composeRule.onNodeWithTag("sixth_sense_scan_button").assertIsDisplayed()
@@ -98,6 +116,15 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("morse_transmit_button").assertIsDisplayed()
 
+        // Open Chat screen from bottom pill navigation
+        composeRule.onNodeWithTag("nav_chat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("ALI AI Chat").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_send_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_voice_talk_button").assertIsDisplayed()
+
+        // Open History (Memory Vault) tab
         composeRule.onNodeWithTag("nav_memory").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ALI MEMORY & FOREVER IDENTITY").assertIsDisplayed()
@@ -123,6 +150,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("lock_screen_mode_switch").assertIsDisplayed()
         composeRule.onNodeWithTag("lock_screen_briefing_button").assertIsDisplayed()
 
+        // Open Settings (Security Vault) tab
         composeRule.onNodeWithTag("nav_security").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("SECURITY & PERMISSIONS VAULT").assertIsDisplayed()
@@ -1558,21 +1586,21 @@ class ExampleRobolectricTest {
         )
         assertEquals("en-in-x-ena-local", chosenEn?.name)
 
-        // Default pitch is sweet & bright, boosted subtly if engine uses an unlabelled fallback voice
+        // Natural un-shifted pitch (1.0f) and smooth conversational pacing (0.96x) prevent robotic timbre
         val defaultPitch = com.example.core.LeonRuntimePrefs.getVoicePitch(context)
-        assertEquals(1.14f, defaultPitch, 0.01f)
+        assertEquals(1.0f, defaultPitch, 0.01f)
         assertEquals(
-            1.14f,
+            1.0f,
             com.example.audio.LeonSpeaker.resolveEffectivePitch(defaultPitch, confirmedFemaleVoice = true),
             0.01f
         )
         assertEquals(
-            1.20f,
+            1.0f,
             com.example.audio.LeonSpeaker.resolveEffectivePitch(defaultPitch, confirmedFemaleVoice = false),
             0.01f
         )
         assertEquals(
-            1.04f,
+            0.96f,
             com.example.audio.LeonSpeaker.resolveEffectiveSpeechRate(1.0f),
             0.01f
         )
@@ -1620,6 +1648,25 @@ class ExampleRobolectricTest {
 
         com.example.audio.SilentSpeechAudioGate.forceUnmuteBeforeSpeech(context)
         assertFalse(com.example.audio.SilentSpeechAudioGate.isCurrentlyMuting())
+    }
+
+    @Test
+    fun `silent voice capture engine encodes valid wav headers and cleans silence markers`() {
+        val pcm = byteArrayOf(0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00)
+        val wav = com.example.audio.SilentVoiceCaptureEngine.encodePcm16MonoToWav(pcm, 16_000)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals('R'.code.toByte(), wav[0])
+        assertEquals('I'.code.toByte(), wav[1])
+        assertEquals('F'.code.toByte(), wav[2])
+        assertEquals('F'.code.toByte(), wav[3])
+        assertEquals('W'.code.toByte(), wav[8])
+        assertEquals('A'.code.toByte(), wav[9])
+        assertEquals('V'.code.toByte(), wav[10])
+        assertEquals('E'.code.toByte(), wav[11])
+
+        assertEquals("", com.example.audio.SilentVoiceCaptureEngine.cleanTranscriptOutput("[silence]"))
+        assertEquals("", com.example.audio.SilentVoiceCaptureEngine.cleanTranscriptOutput("(inaudible)"))
+        assertEquals("नमस्ते अली", com.example.audio.SilentVoiceCaptureEngine.cleanTranscriptOutput("  \"नमस्ते अली\"  "))
     }
 
     @Test
@@ -1781,6 +1828,29 @@ class ExampleRobolectricTest {
             )
         )
     }
-}
 
+    @Test
+    fun `local sample ai repository responds without permission errors and shows firebase notice`() = runBlocking {
+        val repo: com.example.ai.AiRepository = com.example.ai.LocalSampleAiRepository()
+        assertFalse(repo.isLiveCloudEnabled)
+
+        val result = repo.processCommand(
+            userPrompt = "मुझे एक कविता लिखकर सुनाओ",
+            defaultLanguage = AssistantLanguage.HINDI,
+            memoryConsentGranted = false,
+            memories = emptyList(),
+            tasks = emptyList(),
+            routines = emptyList(),
+            history = emptyList(),
+            telemetry = DeviceTelemetry(internetConnected = false),
+            recentNotifications = emptyList(),
+            ownerName = "अली"
+        )
+        assertTrue(result.isSuccess)
+        val reply = result.getOrThrow().replyText
+        assertFalse(reply.contains("अनुमति सेट नहीं है"))
+        assertTrue(reply.contains("सैंपल मोड"))
+        assertTrue(reply.contains("Firebase"))
+    }
+}
 
