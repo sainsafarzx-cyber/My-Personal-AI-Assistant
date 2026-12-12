@@ -14,6 +14,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -104,6 +106,7 @@ import java.util.Locale
 
 private const val AUTH_TAG = "Auth"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryScreen(
     viewModel: LeonViewModel,
@@ -128,6 +131,7 @@ fun MemoryScreen(
     val voiceRepliesEnabled by viewModel.voiceRepliesEnabled.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
+    val activeVoiceStatus by viewModel.activeVoiceStatus.collectAsStateWithLifecycle()
     val callReceptionistState by viewModel.callReceptionistState.collectAsStateWithLifecycle()
 
     val prefs = (prefsState as? UiState.Success)?.data ?: UserPreferences()
@@ -334,13 +338,26 @@ fun MemoryScreen(
                         Text("Speak Lock-Screen Alerts & Tasks", color = ArcCyan)
                     }
 
-                    Text("Default Voice & Reply Language", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val selectedLanguage = AssistantLanguage.fromCode(prefs.defaultLanguage)
+                    Text(
+                        text = "Voice & Reply Language (5 Languages)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ArcCyan
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         AssistantLanguage.entries.forEach { lang ->
                             FilterChip(
                                 selected = prefs.defaultLanguage == lang.code,
-                                onClick = { viewModel.updateLanguage(lang) },
-                                label = { Text(lang.label) }
+                                onClick = {
+                                    viewModel.updateLanguage(lang)
+                                    viewModel.testVoiceForLanguage(lang)
+                                },
+                                label = { Text(lang.label) },
+                                modifier = Modifier.testTag("lang_chip_${lang.code}")
                             )
                         }
                     }
@@ -366,11 +383,11 @@ fun MemoryScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Human Neural Voice (इंसान जैसी आवाज़)",
+                                text = "Human Neural Voice (एकदम फ्रेश आवाज़)",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "Natural expressive human female voice via Firebase AI (auto-falls back to sweet offline voice when no internet)",
+                                text = "Studio HD human voice in 5 languages (Hindi, Hinglish, English, Urdu, Bengali) with smooth offline fallback",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -389,28 +406,42 @@ fun MemoryScreen(
                         )
                     }
 
+                    Surface(
+                        color = HudSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Voice Engine: $activeVoiceStatus",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldTelemetry,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+
                     if (humanVoiceEnabled) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Human Voice Persona",
+                                text = "Fresh Studio Voice Persona (5 Voices — Tap to Hear)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ArcCyan
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 com.example.core.LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS.forEach { persona ->
-                                    val personaLabel = when (persona) {
-                                        "Aoede" -> "Aoede (मधुर)"
-                                        "Kore" -> "Kore (फ़्रेश)"
-                                        "Leda" -> "Leda (प्यारी)"
-                                        else -> persona
-                                    }
+                                    val personaLabel = com.example.core.LeonRuntimePrefs.personaLabel(persona)
                                     FilterChip(
                                         selected = humanVoicePersona == persona,
                                         onClick = {
                                             humanVoicePersona = persona
-                                            viewModel.updateHumanVoicePersona(persona)
+                                            viewModel.previewHumanVoicePersona(persona)
                                         },
-                                        label = { Text(personaLabel) }
+                                        label = { Text(personaLabel) },
+                                        modifier = Modifier.testTag("voice_persona_${persona.lowercase()}")
                                     )
                                 }
                             }
@@ -419,19 +450,19 @@ fun MemoryScreen(
 
                     Column {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Sweet Girl Voice Pitch (मीठी सुरीली आवाज़)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Offline Voice Pitch (फ़्री ऑफ़लाइन टोन)", style = MaterialTheme.typography.bodyMedium)
                             Text("${String.format(Locale.getDefault(), "%.2f", pitchSlider)}x", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
                         }
                         Slider(
                             value = pitchSlider,
                             onValueChange = { pitchSlider = it },
                             onValueChangeFinished = { viewModel.updateVoicePitch(pitchSlider) },
-                            valueRange = 1.00f..1.35f,
+                            valueRange = 0.95f..1.25f,
                             colors = SliderDefaults.colors(thumbColor = NeuralViolet, activeTrackColor = NeuralViolet),
                             modifier = Modifier.testTag("sweet_voice_pitch_slider")
                         )
                         OutlinedButton(
-                            onClick = { viewModel.testSweetGirlVoice() },
+                            onClick = { viewModel.testVoiceForLanguage(selectedLanguage) },
                             border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.65f)),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -439,12 +470,12 @@ fun MemoryScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = "Test Human & Sweet Girl Voice",
+                                contentDescription = "Test Fresh Voice",
                                 tint = ArcCyan,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.size(8.dp))
-                            Text("Test Human Voice (आवाज़ सुनें)", color = ArcCyan)
+                            Text("Test Fresh Voice (${selectedLanguage.label})", color = ArcCyan)
                         }
                     }
 

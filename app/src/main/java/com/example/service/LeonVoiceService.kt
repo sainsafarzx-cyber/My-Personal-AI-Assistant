@@ -216,6 +216,17 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             startForegroundSafe(context, intent)
         }
 
+        fun setLanguage(context: Context, language: AssistantLanguage) {
+            LeonRuntimePrefs.setLanguageCode(context, language.code)
+            if (VoiceServiceBridge.alwaysReadyRunning.value) {
+                val intent = Intent(context, LeonVoiceService::class.java).apply {
+                    action = ACTION_ENSURE_ALIVE
+                    putExtra(EXTRA_LANGUAGE_CODE, language.code)
+                }
+                startServiceSafe(context, intent)
+            }
+        }
+
         fun speak(
             context: Context,
             text: String,
@@ -292,7 +303,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         LeonRepository(LeonDatabase.getInstance(applicationContext), applicationContext)
     }
     private val aliBrain: com.example.ai.AiRepository by lazy {
-        AliAiBrain()
+        AliAiBrain(applicationContext)
     }
     private val executor by lazy { LeonActionExecutor(applicationContext) }
 
@@ -377,6 +388,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.core.ensureFirebaseAndAppCheckInitialized(applicationContext)
         createNotificationChannel()
         tts = TextToSpeech(this, this)
         VoiceServiceBridge.setDeviceLocked(isDeviceLocked())
@@ -1289,8 +1301,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentLanguage.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
                 if (effectiveOffline) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -1304,13 +1317,13 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             awaitingActiveCommand = false
             LeonMusicEngine.setDucked(false)
             VoiceServiceBridge.setOrbState(VoiceOrbState.IDLE)
-            if (alwaysReadyMode) scheduleListen(1500L)
+            if (alwaysReadyMode) scheduleListen(800L)
         }
     }
 
     private fun handleSpokenText(spoken: String) {
         if (spoken.isBlank()) {
-            if (alwaysReadyMode) scheduleListen(450L)
+            if (alwaysReadyMode) scheduleListen(200L)
             else VoiceServiceBridge.setOrbState(VoiceOrbState.IDLE)
             return
         }
@@ -1503,14 +1516,23 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     )
                 } else {
                     val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
-                    val failText = if (lang == AssistantLanguage.ENGLISH) {
-                        when {
+                    val failText = when (lang) {
+                        AssistantLanguage.ENGLISH -> when {
                             configIssue -> "Could not connect to Cloud AI right now (${AliAiBrain.describeError(err)})."
                             !telemetry.internetConnected -> "Your internet is off right now, so I couldn't look up that question. Please connect and ask again."
                             else -> "I couldn't reach the AI server right now. Could you please try asking again?"
                         }
-                    } else {
-                        when {
+                        AssistantLanguage.URDU -> when {
+                            configIssue -> "باس، ابھی Cloud AI سے رابطہ نہیں ہو پایا (${AliAiBrain.describeError(err)})۔"
+                            !telemetry.internetConnected -> "باس، ابھی انٹرنیٹ بند ہے، اس لیے آپ کے سوال کا جواب نہیں مل سکا۔"
+                            else -> "باس، ابھی AI سرور سے جواب نہیں مل سکا — برائے مہربانی دوبارہ پوچھیں۔"
+                        }
+                        AssistantLanguage.BENGALI -> when {
+                            configIssue -> "বস, এখন Cloud AI-এর সাথে যোগাযোগ করা যায়নি (${AliAiBrain.describeError(err)})।"
+                            !telemetry.internetConnected -> "বস، এখন ইন্টারনেট বন্ধ আছে, তাই উত্তর খুঁজে পাওয়া যায়নি।"
+                            else -> "বস, এখন AI সার্ভার থেকে উত্তর পাওয়া যায়নি — অনুগ্রহ করে আবার জিজ্ঞেস করুন।"
+                        }
+                        else -> when {
                             configIssue -> "बॉस, अभी Cloud AI से संपर्क नहीं हो पाया (${AliAiBrain.describeError(err)})।"
                             !telemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है, इसलिए आपके सवाल का सही जवाब नहीं खोज पाया। कृपया इंटरनेट चालू करके दोबारा पूछिए।"
                             else -> "बॉस, अभी AI सर्वर से सही जवाब नहीं मिल पाया — कृपया दोबारा पूछिए या नेटवर्क जांचें।"
@@ -1791,7 +1813,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         }
 
         if (!forceEnglishPhonetic &&
-            queueMode == TextToSpeech.QUEUE_FLUSH &&
+            (queueMode == TextToSpeech.QUEUE_FLUSH || !HumanNeuralVoiceEngine.isSpeaking.value) &&
             LeonRuntimePrefs.isHumanNeuralVoiceEnabled(applicationContext)
         ) {
             runCatching { tts?.stop() }

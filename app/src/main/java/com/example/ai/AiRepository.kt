@@ -37,7 +37,8 @@ interface AiRepository {
         telemetry: DeviceTelemetry,
         recentNotifications: List<CapturedNotification>,
         ownerName: String = "",
-        creatorTagline: String = ""
+        creatorTagline: String = "",
+        onPartialReply: (String) -> Unit = {}
     ): Result<AliBrainResult>
 
     suspend fun analyzeImageWithAli(
@@ -115,7 +116,8 @@ class LocalSampleAiRepository : AiRepository {
         telemetry: DeviceTelemetry,
         recentNotifications: List<CapturedNotification>,
         ownerName: String,
-        creatorTagline: String
+        creatorTagline: String,
+        onPartialReply: (String) -> Unit
     ): Result<AliBrainResult> {
         val clean = userPrompt.trim()
         val lang = AssistantLanguage.detectFromInput(clean, defaultLanguage)

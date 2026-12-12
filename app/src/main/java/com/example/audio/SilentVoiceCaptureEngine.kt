@@ -45,14 +45,14 @@ import kotlin.math.sqrt
 private const val TAG = "SilentVoiceCapture"
 private const val SAMPLE_RATE_HZ = 16_000
 private const val FRAME_SAMPLES = 640 // 40ms @ 16kHz
-private const val PRE_ROLL_FRAMES = 8 // 320ms pre-roll before trigger
-private const val WARMUP_FRAMES = 3 // 120ms mic startup settle
-private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 6_500L
-private const val TRAILING_SILENCE_STOP_MS = 1_150L
+private const val PRE_ROLL_FRAMES = 5 // 200ms pre-roll before trigger
+private const val WARMUP_FRAMES = 1 // 40ms mic startup settle for instant pickup
+private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 4_800L
+private const val TRAILING_SILENCE_STOP_MS = 460L
 private const val MAX_UTTERANCE_MS = 18_000L
-private const val MIN_SPEECH_DURATION_MS = 220L
-private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 10_000L
-private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 14_000L
+private const val MIN_SPEECH_DURATION_MS = 160L
+private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 7_500L
+private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 12_000L
 
 /**
  * 100% silent voice capture & transcription engine using raw AudioRecord + Firebase AI Logic
@@ -80,7 +80,7 @@ object SilentVoiceCaptureEngine {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
-                maxOutputTokens = 256
+                maxOutputTokens = 160
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -92,7 +92,7 @@ object SilentVoiceCaptureEngine {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
-                maxOutputTokens = 256
+                maxOutputTokens = 160
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
                 }
@@ -133,6 +133,7 @@ object SilentVoiceCaptureEngine {
         if (!hasMicPermission(ctx) || !isNetworkConnected(ctx)) {
             return false
         }
+        com.example.core.ensureFirebaseAndAppCheckInitialized(ctx)
 
         val sessionId = sessionCounter.incrementAndGet()
         activeJob?.cancel()
@@ -212,8 +213,8 @@ object SilentVoiceCaptureEngine {
                     val frameBytes = shortsToLittleEndianBytes(frame, read)
                     val rms = computeRms(frame, read)
                     val frameMs = (read * 1000L) / SAMPLE_RATE_HZ
-                    val triggerThreshold = maxOf(1050.0, noiseFloorRms * 2.30)
-                    val sustainThreshold = maxOf(820.0, noiseFloorRms * 1.75)
+                    val triggerThreshold = maxOf(880.0, noiseFloorRms * 2.05)
+                    val sustainThreshold = maxOf(700.0, noiseFloorRms * 1.60)
 
                     if (!speechDetected) {
                         if (preRoll.size >= PRE_ROLL_FRAMES) {
@@ -223,7 +224,7 @@ object SilentVoiceCaptureEngine {
 
                         if (rms > triggerThreshold) {
                             hotFrameCount++
-                            if (hotFrameCount >= 2) {
+                            if (rms > triggerThreshold * 1.35 || hotFrameCount >= 2) {
                                 speechDetected = true
                                 speechTriggerMs = now
                                 silentTrailingMs = 0L
@@ -392,7 +393,12 @@ object SilentVoiceCaptureEngine {
         }
         return try {
             val text = withTimeout(PRIMARY_TRANSCRIBE_TIMEOUT_MS) {
-                primarySttModel.generateContent(inputContent).text.orEmpty()
+                val sb = StringBuilder()
+                primarySttModel.generateContentStream(inputContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                }
+                sb.toString()
             }
             Result.success(text)
         } catch (e: TimeoutCancellationException) {
@@ -415,7 +421,12 @@ object SilentVoiceCaptureEngine {
     ): Result<String> {
         return try {
             val text = withTimeout(FALLBACK_TRANSCRIBE_TIMEOUT_MS) {
-                fallbackSttModel.generateContent(inputContent).text.orEmpty()
+                val sb = StringBuilder()
+                fallbackSttModel.generateContentStream(inputContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                }
+                sb.toString()
             }
             Result.success(text)
         } catch (ce: CancellationException) {
@@ -436,10 +447,12 @@ object SilentVoiceCaptureEngine {
     }
 
     internal fun buildTranscriptionPrompt(preferredLocaleTag: String): String {
-        val langHint = if (preferredLocaleTag.startsWith("en", ignoreCase = true)) {
-            "English or Hinglish"
-        } else {
-            "Hindi (Devanagari script), Hinglish, or English matching exactly what was spoken"
+        val lower = preferredLocaleTag.lowercase()
+        val langHint = when {
+            lower.startsWith("en") -> "English or Hinglish"
+            lower.startsWith("ur") -> "Urdu (اردو script), Hindi, or English matching exactly what was spoken"
+            lower.startsWith("bn") -> "Bengali (বাংলা script), Hindi, or English matching exactly what was spoken"
+            else -> "Hindi (Devanagari script), Hinglish, Urdu, Bengali, or English matching exactly what was spoken"
         }
         return "Transcribe the user's spoken audio verbatim in $langHint. " +
             "Return ONLY the exact spoken words without quotes, labels, timestamps, or commentary. " +

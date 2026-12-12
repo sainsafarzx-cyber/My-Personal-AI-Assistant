@@ -188,6 +188,7 @@ fun HudDashboardScreen(
     val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
+    val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val pendingMemoryProposal by viewModel.pendingMemoryProposal.collectAsStateWithLifecycle()
@@ -396,8 +397,9 @@ fun HudDashboardScreen(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, latestPreferredLocaleTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
                 if (effectiveOffline || !latestInternetConnected) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -520,8 +522,8 @@ fun HudDashboardScreen(
             return@LaunchedEffect
         }
 
-        // Let speaker output settle so LEON never triggers itself from echo
-        delay(550L)
+        // Let speaker output settle briefly so ALI never triggers itself from echo
+        delay(180L)
         if (!isActive ||
             !latestContinuousActive ||
             latestAlwaysReadyRunning ||
@@ -573,8 +575,8 @@ fun HudDashboardScreen(
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
-                            // Ignore mic open pop/click frames
-                            if (warmupFrames < 4) {
+                            // Ignore brief mic open click frames
+                            if (warmupFrames < 2) {
                                 warmupFrames++
                                 continue
                             }
@@ -584,10 +586,10 @@ fun HudDashboardScreen(
                                 sumSq += s * s
                             }
                             val rms = sqrt(sumSq / read)
-                            val threshold = maxOf(1450.0, noiseFloorRms * 2.3)
+                            val threshold = maxOf(1100.0, noiseFloorRms * 1.95)
                             if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (consecutiveHotFrames >= 3) {
+                                if (consecutiveHotFrames >= 2 || rms > threshold * 1.35) {
                                     speechDetected = true
                                     break
                                 }
@@ -956,7 +958,10 @@ fun HudDashboardScreen(
                         .padding(top = 4.dp, bottom = 4.dp)
                 ) {
                     if (isThinking) {
-                        AliThinkingBubble(onCancelClick = { viewModel.cancelActiveRequest() })
+                        AliThinkingBubble(
+                            streamingText = streamingReplyText,
+                            onCancelClick = { viewModel.cancelActiveRequest() }
+                        )
                     } else if (latestModelMessage != null) {
                         Box(modifier = Modifier.fillMaxWidth()) {
                             ConversationBubble(
@@ -1465,7 +1470,7 @@ private fun LeonOrbHeader(
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_leon_profile_aurora_1796914664865),
+                    painter = painterResource(id = R.drawable.img_ali_aurora_clean),
                     contentDescription = "ALI AI Cosmic Aurora Profile Background",
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.Center,

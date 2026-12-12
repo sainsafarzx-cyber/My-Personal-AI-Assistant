@@ -35,15 +35,54 @@ object AppCheckDiagnostics {
     }
 }
 
+fun ensureFirebaseAndAppCheckInitialized(context: Context): Boolean {
+    val appCtx = context.applicationContext ?: context
+    if (FirebaseApp.getApps(appCtx).isEmpty()) {
+        FirebaseApp.initializeApp(appCtx)
+    }
+    if (AppCheckDiagnostics.providerMode == "uninitialized" ||
+        AppCheckDiagnostics.providerMode == "error"
+    ) {
+        configureAppCheck(appCtx, null)
+    }
+    return FirebaseApp.getApps(appCtx).isNotEmpty()
+}
+
+fun hasBundledGoogleServicesConfig(context: Context): Boolean {
+    val appCtx = context.applicationContext ?: context
+    val googleAppIdRes = appCtx.resources.getIdentifier(
+        "google_app_id",
+        "string",
+        appCtx.packageName
+    )
+    return googleAppIdRes != 0 && appCtx.getString(googleAppIdRes).isNotBlank()
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
+    val appCtx = context.applicationContext ?: context
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (FirebaseApp.getApps(appCtx).isEmpty()) {
+            val initialized = FirebaseApp.initializeApp(appCtx)
+            if (initialized == null && FirebaseApp.getApps(appCtx).isEmpty()) {
+                val missingConfig = !hasBundledGoogleServicesConfig(appCtx)
+                val reason = if (missingConfig) {
+                    "google_app_id string resource missing (google-services.json not merged)"
+                } else {
+                    "FirebaseApp.initializeApp returned null"
+                }
+                AppCheckDiagnostics.record(
+                    hasDebugSecret = false,
+                    providerMode = "error",
+                    initError = reason
+                )
+                Log.e(TAG, reason)
+                return
+            }
         }
 
         if (BuildConfig.DEBUG) {
             val persistenceKey = FirebaseApp.getInstance().persistenceKey
-            val prefs = context.getSharedPreferences(
+            val prefs = appCtx.getSharedPreferences(
                 "$DEBUG_STORE_PREFIX$persistenceKey",
                 Context.MODE_PRIVATE
             )
@@ -68,13 +107,13 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed (secretPresent=$secretPresent).")
         } else {
-            val resId = context.resources.getIdentifier(
+            val resId = appCtx.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
                 "string",
-                context.packageName
+                appCtx.packageName
             )
             if (resId != 0) {
-                val siteKey = context.getString(resId)
+                val siteKey = appCtx.getString(resId)
                 if (siteKey.isNotBlank()) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)

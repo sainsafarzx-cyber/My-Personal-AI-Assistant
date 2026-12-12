@@ -727,40 +727,88 @@ fun ConversationBubble(
 }
 
 @Composable
-fun AliThinkingBubble(onCancelClick: () -> Unit) {
+fun AliThinkingBubble(
+    streamingText: String = "",
+    onCancelClick: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start
     ) {
         Surface(
-            color = HudSurface,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp),
-            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.45f))
+            color = HudSurface.copy(alpha = 0.88f),
+            shape = ModelBubbleShape,
+            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.45f)),
+            modifier = Modifier.widthIn(max = 520.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    color = ArcCyan,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "ALI AI सोच रही है...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ArcCyan
-                )
-                TextButton(
-                    onClick = onCancelClick,
-                    modifier = Modifier.testTag("cancel_thinking_button")
+            if (streamingText.isNotBlank()) {
+                Column(
+                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 6.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = ArcCyan,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "ALI AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ArcCyan
+                            )
+                        }
+                        TextButton(
+                            onClick = onCancelClick,
+                            modifier = Modifier.testTag("cancel_thinking_button")
+                        ) {
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
+                        text = streamingText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = ArcCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "ALI AI सोच रही है...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ArcCyan
+                    )
+                    TextButton(
+                        onClick = onCancelClick,
+                        modifier = Modifier.testTag("cancel_thinking_button")
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }

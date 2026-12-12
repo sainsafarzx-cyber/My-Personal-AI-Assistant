@@ -1378,11 +1378,21 @@ class ExampleRobolectricTest {
 
     @Test
     fun `voice offline routes and firebase error classification avoid false internet errors`() {
+        val appCtx = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(com.example.core.hasBundledGoogleServicesConfig(appCtx))
+        assertTrue(com.example.core.ensureFirebaseAndAppCheckInitialized(appCtx))
+
         val firebaseMissing = IllegalStateException("Default FirebaseApp is not initialized in this process com.aistudio.leonjarvis.xkmqzp")
         assertTrue(AliAiBrain.isConfigOrPermissionIssue(firebaseMissing))
         val describedMissing = AliAiBrain.describeError(firebaseMissing)
         assertTrue(describedMissing.contains("google-services.json"))
         assertFalse(describedMissing.contains("Internet / DNS unavailable"))
+
+        val genericNotInitErr = IllegalStateException("Session token not initialized yet")
+        assertFalse(AliAiBrain.isConfigOrPermissionIssue(genericNotInitErr))
+        val describedGenericInit = AliAiBrain.describeError(genericNotInitErr)
+        assertFalse(describedGenericInit.contains("google-services.json"))
+        assertTrue(describedGenericInit.contains("Session token not initialized yet"))
 
         val offlineHostErr = java.net.UnknownHostException("Unable to resolve host generativelanguage.googleapis.com")
         assertFalse(AliAiBrain.isConfigOrPermissionIssue(offlineHostErr))
@@ -1674,12 +1684,15 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
         assertTrue(com.example.core.LeonRuntimePrefs.isHumanNeuralVoiceEnabled(context))
-        assertEquals("Aoede", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        assertEquals(listOf("Zephyr", "Aoede", "Leda", "Kore", "Puck"), com.example.core.LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS)
 
         com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Kore")
         assertEquals("Kore", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Puck")
+        assertEquals("Puck", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
         com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "UnknownPersona")
-        assertEquals("Aoede", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
 
         com.example.core.LeonRuntimePrefs.setHumanNeuralVoiceEnabled(context, false)
         assertFalse(com.example.core.LeonRuntimePrefs.isHumanNeuralVoiceEnabled(context))
@@ -1851,6 +1864,140 @@ class ExampleRobolectricTest {
         assertFalse(reply.contains("अनुमति सेट नहीं है"))
         assertTrue(reply.contains("सैंपल मोड"))
         assertTrue(reply.contains("Firebase"))
+    }
+
+    @Test
+    fun `fresh 5-language detection, 5-persona cache keys, and Urdu Bengali routing work accurately`() {
+        assertEquals(5, AssistantLanguage.entries.size)
+        assertEquals(
+            AssistantLanguage.URDU,
+            AssistantLanguage.detectFromInput("آج موسم کیسا ہے؟", AssistantLanguage.HINDI)
+        )
+        assertEquals(
+            AssistantLanguage.BENGALI,
+            AssistantLanguage.detectFromInput("আজ আবহাওয়া কেমন আছে?", AssistantLanguage.HINDI)
+        )
+
+        AssistantLanguage.entries.forEach { lang ->
+            assertTrue(lang.sampleGreeting.isNotBlank())
+        }
+
+        val cacheUr = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Zephyr", "ur", "السلام علیکم")
+        val cacheBn = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Zephyr", "bn", "নমস্কার")
+        val cacheHi = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Aoede", "hi", "नमस्ते")
+        assertTrue(cacheUr.startsWith("zephyr|ur|"))
+        assertTrue(cacheBn.startsWith("zephyr|bn|"))
+        assertTrue(cacheHi.startsWith("aoede|hi|"))
+
+        val clarifyUr = LocalCommandRouter.buildClarificationResult(AssistantLanguage.URDU)
+        assertEquals(AssistantLanguage.URDU, clarifyUr.spokenLanguage)
+        assertTrue(clarifyUr.replyText.contains("دوبارہ"))
+
+        val clarifyBn = LocalCommandRouter.buildClarificationResult(AssistantLanguage.BENGALI)
+        assertEquals(AssistantLanguage.BENGALI, clarifyBn.spokenLanguage)
+        assertTrue(clarifyBn.replyText.contains("পরিষ্কার"))
+
+        val telemetry = DeviceTelemetry(batteryPercent = 80, internetConnected = true)
+        val greetUr = LocalCommandRouter.tryFastPath(
+            rawPrompt = "السلام علیکم",
+            defaultLanguage = AssistantLanguage.URDU,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(greetUr)
+        assertEquals(AssistantLanguage.URDU, greetUr?.spokenLanguage)
+
+        val greetBn = LocalCommandRouter.tryFastPath(
+            rawPrompt = "নমস্কার",
+            defaultLanguage = AssistantLanguage.BENGALI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(greetBn)
+        assertEquals(AssistantLanguage.BENGALI, greetBn?.spokenLanguage)
+
+        val urLocale = java.util.Locale.forLanguageTag("ur-PK")
+        val urMale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "ur-pk-x-urm-local",
+            locale = urLocale,
+            isNetworkRequired = false,
+            quality = 400
+        )
+        val urFemale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "ur-pk-x-urf-female",
+            locale = urLocale,
+            isNetworkRequired = false,
+            quality = 400,
+            features = setOf("gender=female")
+        )
+        val chosenUrdu = com.example.audio.LeonSpeaker.selectBestFemaleVoiceDescriptor(
+            listOf(urMale, urFemale),
+            urLocale
+        )
+        assertEquals("ur-pk-x-urf-female", chosenUrdu?.name)
+
+        val bnLocale = java.util.Locale.forLanguageTag("bn-IN")
+        val bnMale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "bn-in-x-bnm-local",
+            locale = bnLocale,
+            isNetworkRequired = false,
+            quality = 400
+        )
+        val bnFemale = com.example.audio.LeonSpeaker.VoiceDescriptor(
+            name = "bn-in-x-bnf-female",
+            locale = bnLocale,
+            isNetworkRequired = false,
+            quality = 400,
+            features = setOf("gender=female")
+        )
+        val chosenBengali = com.example.audio.LeonSpeaker.selectBestFemaleVoiceDescriptor(
+            listOf(bnMale, bnFemale),
+            bnLocale
+        )
+        assertEquals("bn-in-x-bnf-female", chosenBengali?.name)
+    }
+
+    @Test
+    fun `ali brain routes open-ended ChatGPT conversation to fast streaming chat and device commands to structured actions`() {
+        val brain = AliAiBrain()
+
+        // Open-ended Q&A, science, coding, emotional talk, conceptual tech questions -> fastChatModel
+        val openEndedPrompts = listOf(
+            "आसमान नीला क्यों दिखाई देता है?",
+            "Why does Wi-Fi slow down through thick walls?",
+            "Python में list और tuple में क्या फर्क है?",
+            "मेरा मन थोड़ा उदास है, कुछ अच्छी बात बताओ",
+            "मुझे एक छोटी मोटिवेशनल कहानी सुनाओ",
+            "Explain quantum computing in simple words"
+        )
+        openEndedPrompts.forEach { prompt ->
+            assertFalse(
+                "Expected fastChatModel (false) for open-ended prompt: $prompt",
+                brain.isLikelyDeviceActionPrompt(prompt)
+            )
+        }
+
+        // Device automation, calling, messaging, memory, news, alarms -> structuredModel
+        val deviceActionPrompts = listOf(
+            "टॉर्च चालू करो",
+            "राहुल को WhatsApp पर हैलो भेजो",
+            "5 मिनट का टाइमर लगाओ",
+            "मेरा नाम हमेशा याद रखो कि मेरा बर्थडे 12 मई है",
+            "ताज़ा न्यूज़ सुनाओ",
+            "Wi-Fi settings खोलो",
+            "गाना बजाओ",
+            "मम्मी को कॉल लगाओ"
+        )
+        deviceActionPrompts.forEach { prompt ->
+            assertTrue(
+                "Expected structuredModel (true) for device/memory command: $prompt",
+                brain.isLikelyDeviceActionPrompt(prompt)
+            )
+        }
     }
 }
 

@@ -123,7 +123,8 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         text: String,
         language: AssistantLanguage = AssistantLanguage.HINDI,
         speed: Float = 1.0f,
-        queueMode: Int = TextToSpeech.QUEUE_FLUSH
+        queueMode: Int = TextToSpeech.QUEUE_FLUSH,
+        personaOverride: String? = null
     ) {
         val cleaned = cleanForSpeech(text)
         if (cleaned.isBlank()) return
@@ -139,16 +140,22 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         }
 
         val neuralEnabled = LeonRuntimePrefs.isHumanNeuralVoiceEnabled(ctx)
-        if (neuralEnabled && queueMode == TextToSpeech.QUEUE_FLUSH) {
+        val canUseNeuralNow = neuralEnabled &&
+            (queueMode == TextToSpeech.QUEUE_FLUSH || !HumanNeuralVoiceEngine.isSpeaking.value)
+        if (canUseNeuralNow) {
             runCatching { tts?.stop() }
+            val chosenPersona = personaOverride
+                ?.takeIf { it in LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS }
+                ?: LeonRuntimePrefs.getHumanVoicePersona(ctx)
             val startedNeural = HumanNeuralVoiceEngine.speak(
                 context = ctx,
                 cleanedText = cleaned,
                 language = language,
                 speed = speed,
+                personaOverride = chosenPersona,
                 onPlaybackStarted = {
                     _activeLocaleTag.value = "${language.localeTag} (Human Neural)"
-                    _activeVoiceName.value = "Gemini ${LeonRuntimePrefs.getHumanVoicePersona(ctx)}"
+                    _activeVoiceName.value = "Gemini $chosenPersona"
                     _isSpeaking.value = true
                     mainHandler.removeCallbacks(watchdogRunnable)
                     mainHandler.postDelayed(watchdogRunnable, UTTERANCE_WATCHDOG_MAX_MS)
@@ -433,6 +440,20 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
                 Locale.US,
                 Locale.ENGLISH
             )
+            AssistantLanguage.URDU -> listOf(
+                Locale.forLanguageTag("ur-IN"),
+                Locale.forLanguageTag("ur-PK"),
+                Locale.forLanguageTag("ur"),
+                Locale.forLanguageTag("hi-IN"),
+                Locale.forLanguageTag("en-IN")
+            )
+            AssistantLanguage.BENGALI -> listOf(
+                Locale.forLanguageTag("bn-IN"),
+                Locale.forLanguageTag("bn-BD"),
+                Locale.forLanguageTag("bn"),
+                Locale.forLanguageTag("hi-IN"),
+                Locale.forLanguageTag("en-IN")
+            )
         }
         val voices = runCatching { engine.voices }.getOrNull().orEmpty()
         for (candidate in candidates) {
@@ -517,7 +538,9 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         // Prefer sweeter, natural bright female Google TTS voices slightly higher for freshness
         if (lowerName.contains("hi-in-x-hia") || lowerName.contains("hi-in-x-hic") ||
             lowerName.contains("en-in-x-ena") || lowerName.contains("en-in-x-enc") ||
-            lowerName.contains("network") || lowerName.contains("neural") || lowerName.contains("wavenet")
+            lowerName.contains("bn-in-x-bna") || lowerName.contains("bn-in-x-bnf") ||
+            lowerName.contains("ur-pk-x-") || lowerName.contains("ur-in-x-") ||
+            lowerName.contains("neural") || lowerName.contains("wavenet")
         ) {
             score += 35
         }
@@ -527,7 +550,7 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
             score += 30
         }
         if (!descriptor.isNetworkRequired) {
-            score += 5
+            score += 18
         }
         score += when {
             descriptor.quality >= Voice.QUALITY_VERY_HIGH -> 80
@@ -564,6 +587,11 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         "en-gb-x-gba",
         "en-gb-x-gbc",
         "en-gb-x-gbg",
+        "ur-pk-x-cfa",
+        "ur-in-x-",
+        "bn-in-x-bna",
+        "bn-in-x-bnf",
+        "bn-bd-x-bna",
         "#female",
         "lekha",
         "kalpana",
@@ -572,7 +600,11 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         "samantha",
         "karen",
         "swara",
-        "neerja"
+        "neerja",
+        "uzma",
+        "asifa",
+        "tanishaa",
+        "nabanita"
     )
 
     private val KNOWN_MALE_VOICE_TOKENS = listOf(
@@ -590,13 +622,18 @@ object LeonSpeaker : TextToSpeech.OnInitListener {
         "daniel",
         "arthur",
         "madhur",
-        "prabhat"
+        "prabhat",
+        "asad",
+        "salman",
+        "bashkar"
     )
 
     internal fun cleanForSpeech(raw: String): String {
         return raw
             .replace("—", ", ")
             .replace("•", ", ")
+            .replace("۔", ". ")
+            .replace("،", ", ")
             .replace(Regex("[*_`#~|]"), " ")
             .replace("×", " ")
             .replace("।", ". ")

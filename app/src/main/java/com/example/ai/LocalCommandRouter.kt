@@ -37,7 +37,8 @@ object LocalCommandRouter {
         "time", "date", "news", "music", "stop", "ali", "leon",
         "हेलो", "हाय", "नमस्ते", "सलाम", "बाय", "अलविदा", "सुनो", "बोलो", "सुनाओ",
         "अली", "लियोन", "टेस्ट", "मदद", "हेल्प", "गाना", "म्यूजिक", "म्यूज़िक",
-        "समाचार", "खबरें", "न्यूज़", "नेट", "रुको", "स्टॉप", "चुप"
+        "समाचार", "खबरें", "न्यूज़", "नेट", "रुको", "स्टॉप", "चुप",
+        "سلام", "مدد", "خبریں", "নমস্কার", "হ্যালো", "সালাম", "সাহায্য", "খবর"
     )
 
     fun isUnclearOrFragmentPrompt(rawPrompt: String): Boolean {
@@ -59,12 +60,27 @@ object LocalCommandRouter {
         language: AssistantLanguage,
         ownerName: String = ""
     ): AliBrainResult {
-        val reply = if (language == AssistantLanguage.ENGLISH) {
-            val prefix = if (ownerName.isNotBlank()) "$ownerName, " else ""
-            "${prefix}I didn't catch your question clearly. Could you please repeat or clarify what you want to ask?"
-        } else {
-            val boss = if (ownerName.isNotBlank()) "$ownerName जी" else "बॉस"
-            "माफ़ कीजिए $boss, आपकी बात पूरी तरह साफ़ समझ नहीं आई — कृपया अपना सवाल थोड़ा स्पष्ट करके दोबारा पूछिए।"
+        val reply = when (language) {
+            AssistantLanguage.ENGLISH -> {
+                val prefix = if (ownerName.isNotBlank()) "$ownerName, " else ""
+                "${prefix}I didn't catch your question clearly. Could you please repeat or clarify what you want to ask?"
+            }
+            AssistantLanguage.HINGLISH -> {
+                val boss = if (ownerName.isNotBlank()) "$ownerName ji" else "Boss"
+                "Sorry $boss, aapki baat poori tarah clear samajh nahi aayi — please apna sawal thoda saaf karke dobara puchhiye."
+            }
+            AssistantLanguage.URDU -> {
+                val boss = if (ownerName.isNotBlank()) "$ownerName صاحب" else "باس"
+                "معاف کیجیے $boss، آپ کی بات پوری طرح صاف سمجھ نہیں آئی — برائے مہربانی اپنا سوال ذرا واضح کر کے دوبارہ پوچھیں۔"
+            }
+            AssistantLanguage.BENGALI -> {
+                val boss = if (ownerName.isNotBlank()) ownerName else "বস"
+                "দুঃখিত $boss, আপনার কথাটা পুরোপুরি স্পষ্ট বুঝতে পারিনি — অনুগ্রহ করে প্রশ্নটি আরেকটু পরিষ্কার করে বলুন।"
+            }
+            AssistantLanguage.HINDI -> {
+                val boss = if (ownerName.isNotBlank()) "$ownerName जी" else "बॉस"
+                "माफ़ कीजिए $boss, आपकी बात पूरी तरह साफ़ समझ नहीं आई — कृपया अपना सवाल थोड़ा स्पष्ट करके दोबारा पूछिए।"
+            }
         }
         return AliBrainResult(
             replyText = reply,
@@ -750,22 +766,42 @@ object LocalCommandRouter {
                 "हे अली", "हाय अली", "ओके अली", "नमस्ते", "namaste", "hi", "hello", "हेलो", "हाय",
                 "सलाम", "salam", "अस्सलाम वालेकुम", "सुनो", "बोलो", "सुनाओ", "ठीक है", "अच्छा",
                 "ali", "अली", "ओ अली", "अरे अली", "अली भाई", "टेस्ट", "test",
-                "hey leon", "hi leon", "ok leon", "hello leon", "leon", "लियोन", "हे लियोन"
+                "hey leon", "hi leon", "ok leon", "hello leon", "leon", "लियोन", "हे लियोन",
+                "السلام علیکم", "سلام", "ہائے علی", "ہیلو علی", "آداب",
+                "নমস্কার", "হ্যালো", "সালাম", "হাই আলি", "হাই আলী", "হ্যালো আলি"
             )
         ) {
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
             val isExplicitEnglishGreeting = lower in setOf("hi", "hello", "hey leon", "hi leon", "ok leon", "hello leon", "leon", "test")
-            val reply = when {
+            val spokenLang = when {
+                lower == "السلام علیکم" || lower == "سلام" || lower == "آداب" -> AssistantLanguage.URDU
+                lower == "নমস্কার" || lower == "হ্যালো" || lower == "সালাম" || lower == "হাই আলি" || lower == "হাই আলী" || lower == "হ্যালো আলি" -> AssistantLanguage.BENGALI
                 lower == "सलाम" || lower == "salam" || lower.contains("अस्सलाम") ->
-                    "वालेकुम अस्सलाम $bossLabel! मैं बिल्कुल ठीक हूँ, आप बताइए?"
-                isExplicitEnglishGreeting ->
+                    if (lang == AssistantLanguage.URDU) AssistantLanguage.URDU else AssistantLanguage.HINDI
+                isExplicitEnglishGreeting -> AssistantLanguage.ENGLISH
+                else -> lang
+            }
+            val reply = when {
+                lower == "السلام علیکم" || lower == "سلام" || lower == "سलाम" || lower == "सलाम" || lower == "salam" || lower.contains("अस्सलाम") ->
+                    if (spokenLang == AssistantLanguage.URDU) {
+                        "وعلیکم السلام ${ownerName.ifBlank { "باس" }}! میں بالکل ٹھیک ہوں، بتائیے میں آپ کی کیا مدد کر سکتی ہوں؟"
+                    } else {
+                        "वालेकुम अस्सलाम $bossLabel! मैं बिल्कुल ठीक हूँ, आप बताइए?"
+                    }
+                spokenLang == AssistantLanguage.ENGLISH ->
                     if (ownerName.isNotBlank()) "Hello $ownerName! How can I help you today?"
-                    else "Hello! I'm Leon AI. How can I help you today?"
+                    else "Hello! I'm Ali AI. How can I help you today?"
+                spokenLang == AssistantLanguage.HINGLISH ->
+                    "Hey ${ownerName.ifBlank { "Boss" }}! Bataiye, main aapki kya help kar sakti hoon?"
+                spokenLang == AssistantLanguage.URDU ->
+                    "جی ${ownerName.ifBlank { "باس" }}! بتائیے، میں آپ کی کیا مدد کر سکتی ہوں؟"
+                spokenLang == AssistantLanguage.BENGALI ->
+                    "হ্যাঁ ${ownerName.ifBlank { "বস" }}! বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
                 else -> "जी $bossLabel! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
             }
             return AliBrainResult(
                 replyText = reply,
-                spokenLanguage = if (isExplicitEnglishGreeting) AssistantLanguage.ENGLISH else AssistantLanguage.HINDI,
+                spokenLanguage = spokenLang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("कैसी हो?", "तुम क्या कर रही हो?", "गाना बजाओ")
             )
@@ -785,12 +821,25 @@ object LocalCommandRouter {
 
         if (asksIdentityOrCapabilities) {
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
-            val reply = if (lang == AssistantLanguage.ENGLISH) {
-                val ownerPart = if (ownerName.isNotBlank()) " Created for $ownerName." else ""
-                "I am Leon AI (ALI AI)!$ownerPart I can answer your questions clearly, follow our conversation context, make phone calls, control flashlight/brightness/volume/Wi-Fi, play music, read live news, and save permanent memories."
-            } else {
-                val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
-                "जी $bossLabel, मैं Leon AI (ALI AI) हूँ!$ownerLine मैं आपके सवालों का सटीक जवाब देने, किसी को फ़ोन कॉल लगाने, कॉल रिसीव असिस्टेंट चलाने, टॉर्च/ब्राइटनेस/वॉल्यूम/Wi-Fi कंट्रोल करने, ऐप्स व YouTube खोलने, म्यूजिक व टाइमर, ताज़ा न्यूज़, और आपकी बातें याद रखने का काम कर सकता हूँ।"
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> {
+                    val ownerPart = if (ownerName.isNotBlank()) " Created for $ownerName." else ""
+                    "I am Ali AI (Leon AI)!$ownerPart I can answer your questions clearly, follow our conversation context, make phone calls, control flashlight/brightness/volume/Wi-Fi, play music, read live news, and save permanent memories."
+                }
+                AssistantLanguage.HINGLISH -> {
+                    val ownerLine = if (ownerName.isNotBlank()) " Mere creator $ownerName ji hain." else ""
+                    "Hey ${ownerName.ifBlank { "Boss" }}, main Ali AI hoon!$ownerLine Main aapke sawalon ke jawab dene, calls lagane, torch/brightness/volume/Wi-Fi control karne, music chalane, news sunane aur baatein yaad rakhne ka kaam karti hoon."
+                }
+                AssistantLanguage.URDU -> {
+                    "جی ${ownerName.ifBlank { "باس" }}، میں علی اے آئی ہوں! میں آپ کے سوالوں کے واضح جواب دینے، کال کرنے، ٹارچ/والیوم/وائی فائی کنٹرول کرنے، میوزک چلانے، تازہ خبریں سنانے اور آپ کی باتیں یاد رکھنے کا کام کرتی ہوں۔"
+                }
+                AssistantLanguage.BENGALI -> {
+                    "হ্যাঁ ${ownerName.ifBlank { "বস" }}, আমি আলি এআই! আমি আপনার প্রশ্নের উত্তর দিতে, ফোন কল করতে, টর্চ/ব্রাইটনেস/ভলিউম/ওয়াই-ফাই নিয়ন্ত্রণ করতে, মিউজিক চালাতে, তাজা খবর শোনাতে এবং আপনার কথা মনে রাখতে পারি।"
+                }
+                AssistantLanguage.HINDI -> {
+                    val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
+                    "जी $bossLabel, मैं Leon AI (ALI AI) हूँ!$ownerLine मैं आपके सवालों का सटीक जवाब देने, किसी को फ़ोन कॉल लगाने, कॉल रिसीव असिस्टेंट चलाने, टॉर्च/ब्राइटनेस/वॉल्यूम/Wi-Fi कंट्रोल करने, ऐप्स व YouTube खोलने, म्यूजिक व टाइमर, ताज़ा न्यूज़, और आपकी बातें याद रखने का काम कर सकता हूँ।"
+                }
             }
             return AliBrainResult(
                 replyText = reply,
@@ -949,12 +998,27 @@ object LocalCommandRouter {
                 lower.contains("charge") || lower.contains("चार्ज") || lower.contains("how much")
             )
         if (asksDeviceBattery) {
-            val reply = if (lang == AssistantLanguage.ENGLISH) {
-                val chargingStr = if (telemetry.charging) "and charging" else "and on battery"
-                "Your battery is at ${telemetry.batteryPercent}% $chargingStr."
-            } else {
-                val chargingStr = if (telemetry.charging) "और फ़ोन चार्ज हो रहा है" else "और बैटरी पर चल रहा है"
-                "बॉस, बैटरी ${telemetry.batteryPercent} प्रतिशत है $chargingStr।"
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> {
+                    val chargingStr = if (telemetry.charging) "and charging" else "and on battery"
+                    "Your battery is at ${telemetry.batteryPercent}% $chargingStr."
+                }
+                AssistantLanguage.HINGLISH -> {
+                    val chargingStr = if (telemetry.charging) "aur phone charge ho raha hai" else "aur battery par chal raha hai"
+                    "Boss, battery ${telemetry.batteryPercent} percent hai $chargingStr."
+                }
+                AssistantLanguage.URDU -> {
+                    val chargingStr = if (telemetry.charging) "اور فون چارج ہو رہا ہے" else "اور بیٹری پر چل رہا ہے"
+                    "باس، بیٹری ${telemetry.batteryPercent} فیصد ہے $chargingStr۔"
+                }
+                AssistantLanguage.BENGALI -> {
+                    val chargingStr = if (telemetry.charging) "এবং চার্জ হচ্ছে" else "এবং ব্যাটারিতে চলছে"
+                    "বস, ব্যাটারি এখন ${telemetry.batteryPercent} শতাংশ $chargingStr।"
+                }
+                AssistantLanguage.HINDI -> {
+                    val chargingStr = if (telemetry.charging) "और फ़ोन चार्ज हो रहा है" else "और बैटरी पर चल रहा है"
+                    "बॉस, बैटरी ${telemetry.batteryPercent} प्रतिशत है $chargingStr।"
+                }
             }
             return AliBrainResult(
                 replyText = reply,
@@ -976,12 +1040,15 @@ object LocalCommandRouter {
             )
         if (asksTime) {
             val formattedTime = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "The current time is $formattedTime."
+                AssistantLanguage.HINGLISH -> "Boss, abhi time $formattedTime hua hai."
+                AssistantLanguage.URDU -> "باس، اس وقت $formattedTime بجے ہیں۔"
+                AssistantLanguage.BENGALI -> "বস, এখন সময় $formattedTime।"
+                AssistantLanguage.HINDI -> "बॉस, अभी समय $formattedTime हुआ है।"
+            }
             return AliBrainResult(
-                replyText = if (lang == AssistantLanguage.ENGLISH) {
-                    "The current time is $formattedTime."
-                } else {
-                    "बॉस, अभी समय $formattedTime हुआ है।"
-                },
+                replyText = reply,
                 spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("आज की तारीख क्या है?", "ताज़ा न्यूज़ सुनाओ")
@@ -992,14 +1059,17 @@ object LocalCommandRouter {
             lower.contains("what day") || lower.contains("today's date") || lower.contains("today date") ||
             lower.contains("what's the date") || lower.contains("date kya") || lower.contains("aaj ki tarikh")
         ) {
-            val locale = if (lang == AssistantLanguage.ENGLISH) Locale.ENGLISH else Locale.forLanguageTag("hi-IN")
+            val locale = Locale.forLanguageTag(lang.localeTag)
             val formattedDate = SimpleDateFormat("EEEE, dd MMMM yyyy", locale).format(Date())
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Today is $formattedDate."
+                AssistantLanguage.HINGLISH -> "Boss, aaj $formattedDate hai."
+                AssistantLanguage.URDU -> "باس، آج $formattedDate ہے۔"
+                AssistantLanguage.BENGALI -> "বস, আজ $formattedDate।"
+                AssistantLanguage.HINDI -> "बॉस, आज $formattedDate है।"
+            }
             return AliBrainResult(
-                replyText = if (lang == AssistantLanguage.ENGLISH) {
-                    "Today is $formattedDate."
-                } else {
-                    "बॉस, आज $formattedDate है।"
-                },
+                replyText = reply,
                 spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "अभी कितना बजा है?")
@@ -1022,12 +1092,15 @@ object LocalCommandRouter {
                 }
                 if (res != null) {
                     val formatted = if (res % 1.0 == 0.0) res.toLong().toString() else "%.2f".format(Locale.US, res)
+                    val reply = when (lang) {
+                        AssistantLanguage.ENGLISH -> "The answer is $formatted."
+                        AssistantLanguage.HINGLISH -> "Boss, iska answer $formatted hai."
+                        AssistantLanguage.URDU -> "باس، اس کا جواب $formatted ہے۔"
+                        AssistantLanguage.BENGALI -> "বস, এর উত্তর হলো $formatted।"
+                        AssistantLanguage.HINDI -> "बॉस, इसका उत्तर $formatted है।"
+                    }
                     return AliBrainResult(
-                        replyText = if (lang == AssistantLanguage.ENGLISH) {
-                            "The answer is $formatted."
-                        } else {
-                            "बॉस, इसका उत्तर $formatted है।"
-                        },
+                        replyText = reply,
                         spokenLanguage = lang,
                         actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                         suggestions = listOf("ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")

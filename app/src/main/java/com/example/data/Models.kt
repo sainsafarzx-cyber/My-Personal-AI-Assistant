@@ -4,10 +4,48 @@ import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-enum class AssistantLanguage(val code: String, val label: String, val localeTag: String) {
-    HINDI("hi", "हिन्दी (Default)", "hi-IN"),
-    ENGLISH("en", "English", "en-IN"),
-    HINGLISH("hinglish", "Hinglish", "hi-IN");
+enum class AssistantLanguage(
+    val code: String,
+    val label: String,
+    val localeTag: String,
+    val promptName: String,
+    val sampleGreeting: String
+) {
+    HINDI(
+        code = "hi",
+        label = "हिन्दी",
+        localeTag = "hi-IN",
+        promptName = "Hindi (हिन्दी)",
+        sampleGreeting = "नमस्ते बॉस! मैं अली बोल रही हूँ, मेरी आवाज़ अब बिल्कुल फ्रेश, साफ़ और इंसान जैसी नैचुरल है!"
+    ),
+    HINGLISH(
+        code = "hinglish",
+        label = "Hinglish",
+        localeTag = "hi-IN",
+        promptName = "Hinglish (natural Hindi-English mix)",
+        sampleGreeting = "Hey Boss! Main Ali bol rahi hoon, ab meri voice bilkul fresh, smooth aur natural human jaisi hai!"
+    ),
+    ENGLISH(
+        code = "en",
+        label = "English",
+        localeTag = "en-IN",
+        promptName = "English",
+        sampleGreeting = "Hello Boss! I am Ali, and my fresh studio voice is crystal clear, warm, and completely natural."
+    ),
+    URDU(
+        code = "ur",
+        label = "اردو (Urdu)",
+        localeTag = "ur-PK",
+        promptName = "Urdu (اردو)",
+        sampleGreeting = "السلام علیکم باس! میں علی بول رہی ہوں، میری آواز اب بالکل تازہ، صاف اور قدرتی انسان جیسی ہے۔"
+    ),
+    BENGALI(
+        code = "bn",
+        label = "বাংলা (Bengali)",
+        localeTag = "bn-IN",
+        promptName = "Bengali (বাংলা)",
+        sampleGreeting = "নমস্কার বস! আমি আলি বলছি, আমার গলার স্বর এখন একদম ফ্রেশ, স্পষ্ট আর মানুষের মতো স্বাভাবিক।"
+    );
 
     companion object {
         private val HINDI_ROMAN_MARKERS = Regex(
@@ -15,14 +53,25 @@ enum class AssistantLanguage(val code: String, val label: String, val localeTag:
             option = RegexOption.IGNORE_CASE
         )
 
+        private val WAKE_CALL_PHRASES = setOf(
+            "hey ali", "hi ali", "ok ali", "hello ali", "ali"
+        )
+
         fun fromCode(raw: String?): AssistantLanguage =
-            entries.firstOrNull { it.code == raw } ?: HINDI
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: HINDI
 
         fun detectFromInput(text: String, fallback: AssistantLanguage = HINDI): AssistantLanguage {
             val clean = text.trim()
             if (clean.isEmpty()) return fallback
+            if (clean.lowercase(java.util.Locale.ROOT).trimEnd('.', '!', '?') in WAKE_CALL_PHRASES) {
+                return fallback
+            }
+            if (clean.any { it in '\u0980'..'\u09FF' }) return BENGALI
+            if (clean.any { it in '\u0600'..'\u06FF' }) return URDU
             if (clean.any { it in '\u0900'..'\u097F' }) return HINDI
-            if (HINDI_ROMAN_MARKERS.containsMatchIn(clean)) return HINDI
+            if (HINDI_ROMAN_MARKERS.containsMatchIn(clean)) {
+                return if (fallback == HINGLISH) HINGLISH else HINDI
+            }
             if (clean.any { it in 'A'..'Z' || it in 'a'..'z' }) return ENGLISH
             return fallback
         }

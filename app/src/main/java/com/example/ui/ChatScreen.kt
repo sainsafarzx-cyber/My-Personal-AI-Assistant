@@ -79,6 +79,7 @@ fun ChatScreen(
     val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
     val messages = (conversationsState as? UiState.Success)?.data ?: emptyList()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
+    val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
@@ -101,7 +102,7 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, isThinking) {
+    LaunchedEffect(messages.size, isThinking, streamingReplyText.isNotEmpty()) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -243,7 +244,10 @@ fun ChatScreen(
                     }
                     if (isThinking) {
                         item(key = "chat_thinking") {
-                            AliThinkingBubble(onCancelClick = { viewModel.cancelActiveRequest() })
+                            AliThinkingBubble(
+                                streamingText = streamingReplyText,
+                                onCancelClick = { viewModel.cancelActiveRequest() }
+                            )
                         }
                     }
                 }

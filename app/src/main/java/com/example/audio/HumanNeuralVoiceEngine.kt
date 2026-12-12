@@ -22,7 +22,10 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InlineDataPart
 import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
 import com.google.firebase.ai.type.Voice
 import com.google.firebase.ai.type.content
@@ -32,7 +35,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,23 +45,26 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val TAG = "HumanNeuralVoice"
 private const val MODEL_TTS = "gemini-3.1-flash-tts-preview"
 private const val DEFAULT_SAMPLE_RATE = 24_000
-private const val SYNTHESIS_TIMEOUT_MS = 11_000L
-private const val MAX_CACHE_ENTRIES = 12
-private const val MAX_NEURAL_TEXT_CHARS = 480
+private const val SYNTHESIS_TIMEOUT_MS = 18_000L
+private const val RETRY_TIMEOUT_MS = 16_000L
+private const val MAX_CACHE_ENTRIES = 20
+private const val MAX_NEURAL_TEXT_CHARS = 650
 
 /**
  * Human-like neural voice engine backed by Firebase AI Logic Gemini TTS (`gemini-3.1-flash-tts-preview`).
  *
- * Delivers warm, lifelike conversational Hindi/Hinglish/English speech streamed straight to AudioTrack
- * using AudioAttributes.USAGE_MEDIA + CONTENT_TYPE_SPEECH, with an in-memory LRU cache for zero-delay
- * wake greetings and seamless fallback to offline female Android TTS whenever offline or timed out.
+ * Supports 5 languages (Hindi, Hinglish, English, Urdu, Bengali) across 5 fresh studio voices
+ * (Zephyr, Aoede, Leda, Kore, Puck) with pitch-preserving speed playback, exact frame-head drain
+ * so words never clip, transient retry recovery, and clean fallback to offline Android TTS.
  */
 object HumanNeuralVoiceEngine {
 
@@ -77,6 +85,9 @@ object HumanNeuralVoiceEngine {
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _activeVoiceStatus = MutableStateFlow("Studio Neural Voice Ready")
+    val activeVoiceStatus: StateFlow<String> = _activeVoiceStatus.asStateFlow()
 
     @Volatile
     private var activeJob: Job? = null
@@ -100,20 +111,24 @@ object HumanNeuralVoiceEngine {
         cleanedText: String,
         language: AssistantLanguage,
         speed: Float,
+        personaOverride: String? = null,
         onPlaybackStarted: () -> Unit = {},
         onFinished: () -> Unit,
         onFallbackToLocalTts: () -> Unit
     ): Boolean {
         val ctx = context.applicationContext
         appContext = ctx
-        val trimmed = cleanedText.trim().take(MAX_NEURAL_TEXT_CHARS)
-        if (trimmed.isEmpty()) return false
+        val formattedText = formatForNaturalDelivery(cleanedText, language).take(MAX_NEURAL_TEXT_CHARS)
+        if (formattedText.isEmpty()) return false
 
-        val persona = LeonRuntimePrefs.getHumanVoicePersona(ctx)
-        val cacheKey = buildCacheKey(persona, trimmed)
+        val persona = personaOverride
+            ?.takeIf { it in LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS }
+            ?: LeonRuntimePrefs.getHumanVoicePersona(ctx)
+        val cacheKey = buildCacheKey(persona, language.code, formattedText)
         val cached = synchronized(cacheLock) { audioCache[cacheKey] }
 
         if (cached == null && !isNetworkConnected(ctx)) {
+            _activeVoiceStatus.value = "Offline TTS (${language.label})"
             return false
         }
 
@@ -121,6 +136,7 @@ object HumanNeuralVoiceEngine {
         cancelPlaybackOnly()
 
         _isSpeaking.value = true
+        _activeVoiceStatus.value = "Preparing $persona • ${language.label}..."
         mainHandler.post {
             LeonMusicEngine.setTtsSpeaking(true)
             VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
@@ -129,7 +145,8 @@ object HumanNeuralVoiceEngine {
         activeJob = engineScope.launch {
             var completedNormally = false
             try {
-                val audio = cached ?: synthesizeFromFirebaseAi(trimmed, persona)?.also { synthesized ->
+                com.example.core.ensureFirebaseAndAppCheckInitialized(ctx)
+                val audio = cached ?: synthesizeWithRetry(formattedText, persona)?.also { synthesized ->
                     synchronized(cacheLock) {
                         audioCache[cacheKey] = synthesized
                     }
@@ -138,6 +155,7 @@ object HumanNeuralVoiceEngine {
                 if (audio == null || audio.pcmBytes.isEmpty()) {
                     if (sessionCounter.get() == sessionId) {
                         _isSpeaking.value = false
+                        _activeVoiceStatus.value = "Fallback Offline Voice (${language.label})"
                         mainHandler.post {
                             if (sessionCounter.get() == sessionId) {
                                 finishAudioSessionUiOnly(ctx)
@@ -149,6 +167,7 @@ object HumanNeuralVoiceEngine {
                 }
 
                 if (sessionCounter.get() != sessionId) return@launch
+                _activeVoiceStatus.value = "Neural HD • $persona • ${language.label}"
                 mainHandler.post {
                     if (sessionCounter.get() == sessionId) {
                         onPlaybackStarted()
@@ -159,9 +178,10 @@ object HumanNeuralVoiceEngine {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                Log.w(TAG, "Neural voice synthesis/playback failed — falling back cleanly", e)
+                Log.w(TAG, "Neural voice synthesis/playback failed (${e.message}) — falling back cleanly", e)
                 if (sessionCounter.get() == sessionId) {
                     _isSpeaking.value = false
+                    _activeVoiceStatus.value = "Fallback Voice (${language.label})"
                     mainHandler.post {
                         if (sessionCounter.get() == sessionId) {
                             finishAudioSessionUiOnly(ctx)
@@ -209,11 +229,45 @@ object HumanNeuralVoiceEngine {
         }
     }
 
+    private suspend fun synthesizeWithRetry(
+        spokenText: String,
+        persona: String
+    ): DecodedAudio? {
+        return try {
+            synthesizeFromFirebaseAi(spokenText, persona, SYNTHESIS_TIMEOUT_MS)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Neural TTS timed out, retrying once ($persona)")
+            synthesizeFromFirebaseAi(spokenText, persona, RETRY_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientSynthesisError(e)) throw e
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Transient Neural TTS error (${e.message}), retrying once")
+            synthesizeFromFirebaseAi(spokenText, persona, RETRY_TIMEOUT_MS)
+        }
+    }
+
+    private fun isTransientSynthesisError(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase(Locale.US)
+            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
+                return false
+            }
+            return "429" in msg || "503" in msg || "504" in msg ||
+                "unavailable" in msg || "overloaded" in msg || "deadline" in msg
+        }
+        return false
+    }
+
     @OptIn(PublicPreviewAPI::class)
     private suspend fun synthesizeFromFirebaseAi(
         spokenText: String,
-        persona: String
-    ): DecodedAudio? = withTimeout(SYNTHESIS_TIMEOUT_MS) {
+        persona: String,
+        timeoutMs: Long
+    ): DecodedAudio? = withTimeout(timeoutMs) {
         val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
             modelName = MODEL_TTS,
             generationConfig = generationConfig {
@@ -222,15 +276,29 @@ object HumanNeuralVoiceEngine {
             }
         )
         val response = model.generateContent(content { text(spokenText) })
-        val audioPart = response.candidates
+        val audioParts = response.candidates
             .firstOrNull()
             ?.content
             ?.parts
             ?.filterIsInstance<InlineDataPart>()
-            ?.firstOrNull { it.inlineData.isNotEmpty() }
-            ?: return@withTimeout null
+            ?.filter { it.inlineData.isNotEmpty() }
+            .orEmpty()
+        if (audioParts.isEmpty()) return@withTimeout null
 
-        decodeAudioPayload(audioPart.inlineData, audioPart.mimeType)
+        if (audioParts.size == 1) {
+            return@withTimeout decodeAudioPayload(audioParts[0].inlineData, audioParts[0].mimeType)
+        }
+
+        val combinedPcm = ByteArrayOutputStream()
+        var detectedRate = DEFAULT_SAMPLE_RATE
+        for ((index, part) in audioParts.withIndex()) {
+            val decoded = decodeAudioPayload(part.inlineData, part.mimeType)
+            if (index == 0) {
+                detectedRate = decoded.sampleRateHz
+            }
+            combinedPcm.write(decoded.pcmBytes)
+        }
+        DecodedAudio(pcmBytes = combinedPcm.toByteArray(), sampleRateHz = detectedRate)
     }
 
     private suspend fun playPcmAudioTrack(
@@ -265,22 +333,32 @@ object HumanNeuralVoiceEngine {
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 3)
+            .setBufferSizeInBytes(minBuf * 4)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            throw IllegalStateException("AudioTrack failed to initialize (state=${track.state})")
+        }
 
         activeTrack = track
         try {
             val effectiveRate = speed.coerceIn(0.75f, 1.45f)
-            if (kotlin.math.abs(effectiveRate - 1.0f) > 0.08f) {
+            if (abs(effectiveRate - 1.0f) > 0.05f) {
+                // Preserve natural vocal pitch instead of shifting sample frequency (which sounds robotic!)
                 runCatching {
-                    track.playbackRate = (sampleRate * effectiveRate).roundToInt()
-                        .coerceIn(sampleRate / 2, sampleRate * 2)
+                    val params = track.playbackParams.apply {
+                        setSpeed(effectiveRate)
+                        setPitch(1.0f)
+                    }
+                    track.playbackParams = params
                 }
             }
             track.play()
 
             val data = applySmoothFadeEnvelope(audio.pcmBytes, sampleRate)
+            val totalFrames = data.size / 2
             var offset = 0
             val chunkSize = 4096
             while (offset < data.size && sessionCounter.get() == sessionId) {
@@ -293,14 +371,27 @@ object HumanNeuralVoiceEngine {
                 offset += written
             }
 
-            // Let trailing buffer finish draining smoothly without abrupt word cutoff
-            if (sessionCounter.get() == sessionId) {
-                runCatching {
-                    track.stop()
-                    val tailBytes = minOf(data.size, minBuf)
-                    val drainMs = ((tailBytes * 1000L) / (sampleRate * 2L)).coerceIn(80L, 420L)
-                    Thread.sleep(drainMs)
+            // Wait accurately until every frame finishes playing so the last word is never clipped
+            if (sessionCounter.get() == sessionId && totalFrames > 0) {
+                val expectedDurationMs = ((totalFrames * 1000L) / (sampleRate * effectiveRate)).toLong()
+                val maxWaitDeadline = System.currentTimeMillis() + minOf(expectedDurationMs + 500L, 45_000L)
+                var prevHead = -1
+                var stagnantTicks = 0
+                while (sessionCounter.get() == sessionId &&
+                    System.currentTimeMillis() < maxWaitDeadline
+                ) {
+                    val head = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
+                    if (head >= totalFrames - 64) break
+                    if (head == prevHead) {
+                        stagnantTicks++
+                        if (stagnantTicks >= 8) break
+                    } else {
+                        stagnantTicks = 0
+                    }
+                    prevHead = head
+                    delay(25L)
                 }
+                runCatching { track.stop() }
             }
         } finally {
             if (activeTrack === track) {
@@ -359,8 +450,27 @@ object HumanNeuralVoiceEngine {
         }
     }
 
+    internal fun formatForNaturalDelivery(text: String, language: AssistantLanguage): String {
+        val clean = text
+            .replace("—", ", ")
+            .replace("•", ", ")
+            .replace("۔", ". ")
+            .replace("،", ", ")
+            .replace(Regex("[*_`#~|]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (language == AssistantLanguage.URDU || language == AssistantLanguage.BENGALI) {
+            clean
+        } else {
+            clean
+        }
+    }
+
     internal fun buildCacheKey(persona: String, text: String): String =
-        "${persona.lowercase(Locale.US)}|${text.trim()}"
+        buildCacheKey(persona, "default", text)
+
+    internal fun buildCacheKey(persona: String, languageCode: String, text: String): String =
+        "${persona.lowercase(Locale.US)}|${languageCode.lowercase(Locale.US)}|${text.trim()}"
 
     internal fun parseSampleRateFromMimeType(mimeType: String?): Int {
         if (mimeType.isNullOrBlank()) return DEFAULT_SAMPLE_RATE
@@ -406,7 +516,7 @@ object HumanNeuralVoiceEngine {
         if (rawPcm.size < 64) return rawPcm
         val out = rawPcm.copyOf()
         val totalSamples = out.size / 2
-        val fadeSamples = minOf((sampleRate / 100).coerceAtLeast(32), totalSamples / 4)
+        val fadeSamples = minOf((sampleRate / 120).coerceAtLeast(24), totalSamples / 4)
         for (i in 0 until fadeSamples) {
             val gain = i.toFloat() / fadeSamples.toFloat()
             scaleSample(out, i * 2, gain)

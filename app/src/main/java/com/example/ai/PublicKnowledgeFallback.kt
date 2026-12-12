@@ -53,10 +53,13 @@ object PublicKnowledgeFallback {
         if (searchTerm.length < 2) return@withContext null
 
         val detectedLang = AssistantLanguage.detectFromInput(rawPrompt, defaultLanguage)
-        val preferHindi = detectedLang != AssistantLanguage.ENGLISH
-
-        val primaryLang = if (preferHindi) "hi" else "en"
-        val secondaryLang = if (preferHindi) "en" else "hi"
+        val primaryLang = when (detectedLang) {
+            AssistantLanguage.ENGLISH -> "en"
+            AssistantLanguage.URDU -> "ur"
+            AssistantLanguage.BENGALI -> "bn"
+            AssistantLanguage.HINDI, AssistantLanguage.HINGLISH -> "hi"
+        }
+        val secondaryLang = if (primaryLang == "en") "hi" else "en"
 
         val topicTokens = searchTerm
             .lowercase(Locale.ROOT)
@@ -68,8 +71,18 @@ object PublicKnowledgeFallback {
             ?: return@withContext null
 
         val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
-        val replyPrefix = if (answer.second == "hi" || preferHindi) "जी $bossLabel, " else "Boss, "
-        val spokenLang = if (answer.second == "hi") AssistantLanguage.HINDI else AssistantLanguage.ENGLISH
+        val replyPrefix = when (answer.second) {
+            "en" -> "Boss, "
+            "ur" -> "جی ${ownerName.ifBlank { "باس" }}، "
+            "bn" -> "জি ${ownerName.ifBlank { "বস" }}, "
+            else -> "जी $bossLabel, "
+        }
+        val spokenLang = when (answer.second) {
+            "en" -> AssistantLanguage.ENGLISH
+            "ur" -> AssistantLanguage.URDU
+            "bn" -> AssistantLanguage.BENGALI
+            else -> AssistantLanguage.HINDI
+        }
 
         AliBrainResult(
             replyText = "$replyPrefix${answer.first}",

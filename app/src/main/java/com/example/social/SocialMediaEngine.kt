@@ -476,6 +476,14 @@ class SocialMediaEngine(private val context: Context) {
                     val body = if (cleanTopic.isNotBlank()) cleanTopic else "नया पल और वीडियो अपडेट — ज़रूर देखें और शेयर करें!"
                     "$body\n\n$tags"
                 }
+                AssistantLanguage.URDU -> {
+                    val body = if (cleanTopic.isNotBlank()) cleanTopic else "نیا لمحہ اور ویڈیو اپڈیٹ — ضرور دیکھیں اور شیئر کریں!"
+                    "$body\n\n$tags"
+                }
+                AssistantLanguage.BENGALI -> {
+                    val body = if (cleanTopic.isNotBlank()) cleanTopic else "নতুন মুহূর্ত ও ভিডিও আপডেট — অবশ্যই দেখুন ও শেয়ার করুন!"
+                    "$body\n\n$tags"
+                }
             }
         }
     }

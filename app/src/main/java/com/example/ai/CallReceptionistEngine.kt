@@ -57,6 +57,14 @@ object CallReceptionistEngine {
                 val greet = if (hasKnownCaller) "नमस्ते $callerClean जी, " else "नमस्ते, "
                 "${greet}मैं ALI AI बोल रहा हूँ — $bossTitle का पर्सनल असिस्टेंट। वे $statusHindi, इसलिए मैंने आपकी कॉल रिसीव की है। कृपया बताइए, आपका शुभ नाम क्या है और किस ज़रूरी काम से कॉल किया है?"
             }
+            AssistantLanguage.URDU -> {
+                val greet = if (hasKnownCaller) "السلام علیکم $callerClean صاحب، " else "السلام علیکم، "
+                "${greet}میں علی اے آئی بول رہی ہوں — $bossTitle کی پرسنل اسسٹنٹ۔ وہ اس وقت مصروف ہیں، اس لیے میں نے آپ کی کال اٹھائی ہے۔ برائے مہربانی اپنا نام اور کال کی وجہ بتا دیں؟"
+            }
+            AssistantLanguage.BENGALI -> {
+                val greet = if (hasKnownCaller) "নমস্কার $callerClean, " else "নমস্কার, "
+                "${greet}আমি আলি এআই বলছি — $bossTitle-এর পার্সোনাল অ্যাসিস্ট্যান্ট। উনি এখন ব্যস্ত আছেন, তাই আমি কলটি রিসিভ করেছি। অনুগ্রহ করে আপনার নাম ও কী জরুরি কাজে কল করেছেন বলুন?"
+            }
         }
     }
 

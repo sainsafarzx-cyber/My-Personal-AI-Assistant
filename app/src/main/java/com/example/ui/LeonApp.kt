@@ -129,7 +129,7 @@ fun LeonAppNavigation() {
                 val cloudSync = FirebaseCloudSync(app.applicationContext, repo)
                 LeonViewModel(
                     repository = repo,
-                    aliBrain = AliAiBrain(),
+                    aliBrain = AliAiBrain(app.applicationContext),
                     executor = LeonActionExecutor(app.applicationContext),
                     appContext = app.applicationContext,
                     cloudSync = cloudSync

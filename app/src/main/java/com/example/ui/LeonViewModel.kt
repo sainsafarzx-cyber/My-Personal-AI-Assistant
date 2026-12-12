@@ -161,6 +161,9 @@ class LeonViewModel(
     private val _isThinking = MutableStateFlow(false)
     val isThinking: StateFlow<Boolean> = _isThinking.asStateFlow()
 
+    private val _streamingReplyText = MutableStateFlow("")
+    val streamingReplyText: StateFlow<String> = _streamingReplyText.asStateFlow()
+
     private val _suggestions = MutableStateFlow(
         listOf(
             "Hey Ali",
@@ -209,6 +212,8 @@ class LeonViewModel(
     ) { localSpeaking, neuralSpeaking ->
         localSpeaking || neuralSpeaking
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LeonSpeaker.isSpeaking.value || HumanNeuralVoiceEngine.isSpeaking.value)
+
+    val activeVoiceStatus: StateFlow<String> = HumanNeuralVoiceEngine.activeVoiceStatus
 
     private val _newsState = MutableStateFlow(NewsUiState())
     val newsState: StateFlow<NewsUiState> = _newsState.asStateFlow()
@@ -322,6 +327,7 @@ class LeonViewModel(
                     }
                     VoiceServiceEvent.EmergencyStopTriggered -> {
                         _isThinking.value = false
+                        _streamingReplyText.value = ""
                         _pendingConfirmation.value = null
                         _statusBanner.value = "Emergency Stop activated. All voice & automation paused."
                     }
@@ -504,6 +510,7 @@ class LeonViewModel(
         compassJob?.cancel()
         compassJob = null
         _isThinking.value = false
+        _streamingReplyText.value = ""
         _pendingConfirmation.value = null
         _lifeCompassState.value = _lifeCompassState.value.copy(isThinking = false, isAutoThinking = false)
         LeonRuntimePrefs.setContinuousModeActive(appContext, false)
@@ -522,6 +529,7 @@ class LeonViewModel(
         activeAiJob?.cancel()
         activeAiJob = null
         _isThinking.value = false
+        _streamingReplyText.value = ""
         LeonVoiceService.notifyProcessingComplete(appContext)
         _statusBanner.value = "Request cancelled."
     }
@@ -538,9 +546,6 @@ class LeonViewModel(
     fun speakMessage(text: String, languageCode: String = currentLanguage().code) {
         if (text.isBlank()) return
         _voiceRepliesEnabled.value = true
-        if (LeonSpeaker.isMediaStreamMuted(appContext)) {
-            _statusBanner.value = "फ़ोन का Media Volume 0% है — ALI AI की आवाज़ सुनने के लिए Volume बढ़ाएं!"
-        }
         LeonSpeaker.speak(
             context = appContext,
             text = text,
@@ -559,7 +564,8 @@ class LeonViewModel(
         language: AssistantLanguage,
         speed: Float = currentVoiceSpeed(),
         queueMode: Int = TextToSpeech.QUEUE_FLUSH,
-        forceForeground: Boolean = false
+        forceForeground: Boolean = false,
+        personaOverride: String? = null
     ) {
         if (text.isBlank()) {
             LeonVoiceService.notifyProcessingComplete(appContext)
@@ -568,10 +574,7 @@ class LeonViewModel(
         val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val isLocked = km?.isKeyguardLocked == true
         if (!isLocked && (forceForeground || VoiceServiceBridge.foregroundUiActive.value)) {
-            if (LeonSpeaker.isMediaStreamMuted(appContext)) {
-                _statusBanner.value = "फ़ोन का Media Volume 0% है — ALI AI की आवाज़ सुनने के लिए Volume बढ़ाएं!"
-            }
-            LeonSpeaker.speak(appContext, text, language, speed, queueMode)
+            LeonSpeaker.speak(appContext, text, language, speed, queueMode, personaOverride)
         } else {
             LeonVoiceService.speak(appContext, text, language, speed, queueMode)
         }
@@ -650,12 +653,14 @@ class LeonViewModel(
                 }
             }
 
+            _streamingReplyText.value = ""
             _isThinking.value = true
             try {
                 withContext(Dispatchers.IO) {
                     repository.addConversationMessage("user", clean, lang)
                 }
-                val latestTelemetry = refreshTelemetryNow()
+                refreshTelemetry()
+                val latestTelemetry = cachedTelemetry
 
                 val result = aliBrain.processCommand(
                     userPrompt = clean,
@@ -668,10 +673,14 @@ class LeonViewModel(
                     telemetry = latestTelemetry,
                     recentNotifications = currentNotifications,
                     ownerName = prefs.ownerName,
-                    creatorTagline = prefs.creatorTagline
+                    creatorTagline = prefs.creatorTagline,
+                    onPartialReply = { partial ->
+                        _streamingReplyText.value = partial
+                    }
                 )
 
                 result.onSuccess { brainResult ->
+                    _streamingReplyText.value = ""
                     _isThinking.value = false
                     applyBrainResult(brainResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
                 }.onFailure { err ->
@@ -696,6 +705,7 @@ class LeonViewModel(
                     } else {
                         null
                     }
+                    _streamingReplyText.value = ""
                     _isThinking.value = false
                     val recoveryResult = offlineRecovery ?: knowledgeRecovery
                     if (recoveryResult != null) {
@@ -704,8 +714,8 @@ class LeonViewModel(
                         val msg = AliAiBrain.describeError(err)
                         val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
                         _statusBanner.value = msg
-                        val failText = if (lang == AssistantLanguage.ENGLISH) {
-                            when {
+                        val failText = when (lang) {
+                            AssistantLanguage.ENGLISH -> when {
                                 configIssue ->
                                     "Could not reach Cloud AI right now ($msg). Please check your internet or restart the app."
                                 !latestTelemetry.internetConnected ->
@@ -713,8 +723,31 @@ class LeonViewModel(
                                 else ->
                                     "I couldn't get an accurate answer from the AI server right now. Could you please check your connection or ask your question again?"
                             }
-                        } else {
-                            when {
+                            AssistantLanguage.URDU -> when {
+                                configIssue ->
+                                    "باس، ابھی کلاؤڈ AI سے رابطہ نہیں ہو سکا ($msg)۔ براہ کرم انٹرنیٹ چیک کریں یا دوبارہ کوشش کریں۔"
+                                !latestTelemetry.internetConnected ->
+                                    "باس، ابھی انٹرنیٹ بند ہے، اس لیے صحیح جواب تلاش نہیں ہو سکا۔ براہ کرم انٹرنیٹ آن کر کے دوبارہ پوچھیں۔"
+                                else ->
+                                    "باس، ابھی AI سرور سے جواب نہیں مل سکا — براہ کرم اپنا سوال دوبارہ پوچھیں یا نیٹ ورک چیک کریں۔"
+                            }
+                            AssistantLanguage.BENGALI -> when {
+                                configIssue ->
+                                    "বস, এখন ক্লাউড AI-এর সাথে যোগাযোগ করা যায়নি ($msg)। দয়া করে ইন্টারনেট পরীক্ষা করে আবার চেষ্টা করুন।"
+                                !latestTelemetry.internetConnected ->
+                                    "বস, আপনার ইন্টারনেট এখন বন্ধ আছে, তাই উত্তর খোঁজা যায়নি। দয়া করে ইন্টারনেট চালু করে আবার জিজ্ঞাসা করুন।"
+                                else ->
+                                    "বস, এখন AI সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি — দয়া করে নেটওয়ার্ক দেখে আবার জিজ্ঞাসা করুন।"
+                            }
+                            AssistantLanguage.HINGLISH -> when {
+                                configIssue ->
+                                    "Boss, abhi Cloud AI se connect nahi ho paya ($msg). Please internet check karke dobara try kijiye."
+                                !latestTelemetry.internetConnected ->
+                                    "Boss, abhi phone ka internet band hai, isliye answer nahi mil paya. Please internet on karke phir puchiye."
+                                else ->
+                                    "Boss, abhi AI server se sahi jawab nahi mil paya — please apna sawal clear bolkar dobara puchiye."
+                            }
+                            AssistantLanguage.HINDI -> when {
                                 configIssue ->
                                     "बॉस, अभी Cloud AI से संपर्क नहीं हो पाया ($msg)। कृपया इंटरनेट जांचें या दुबारा कोशिश करें।"
                                 !latestTelemetry.internetConnected ->
@@ -730,14 +763,28 @@ class LeonViewModel(
                             actionSummary = "INFO"
                         )
                         if (speakResponse && _voiceRepliesEnabled.value) {
-                            val spokenNotice = if (lang == AssistantLanguage.ENGLISH) {
-                                when {
+                            val spokenNotice = when (lang) {
+                                AssistantLanguage.ENGLISH -> when {
                                     configIssue -> "Could not connect to Cloud AI right now."
                                     !latestTelemetry.internetConnected -> "Your internet is off right now. Please connect and ask again."
                                     else -> "I couldn't reach the AI server right now. Please try asking again."
                                 }
-                            } else {
-                                when {
+                                AssistantLanguage.URDU -> when {
+                                    configIssue -> "باس، ابھی کلاؤڈ AI سے رابطہ نہیں ہو پایا۔"
+                                    !latestTelemetry.internetConnected -> "باس، ابھی انٹرنیٹ بند ہے، براہ کرم آن کر کے دوبارہ پوچھیں۔"
+                                    else -> "باس، ابھی AI سرور سے جواب نہیں ملا، براہ کرم دوبارہ پوچھیں۔"
+                                }
+                                AssistantLanguage.BENGALI -> when {
+                                    configIssue -> "বস, এখন ক্লাউড AI-এর সাথে যোগাযোগ করা যায়নি।"
+                                    !latestTelemetry.internetConnected -> "বস, ইন্টারনেট বন্ধ আছে, দয়া করে চালু করে আবার জিজ্ঞাসা করুন।"
+                                    else -> "বস, এখন AI সার্ভার থেকে উত্তর আসেনি, দয়া করে আবার বলুন।"
+                                }
+                                AssistantLanguage.HINGLISH -> when {
+                                    configIssue -> "Boss, abhi Cloud AI se connect nahi ho paya."
+                                    !latestTelemetry.internetConnected -> "Boss, internet band hai, please on karke dobara puchiye."
+                                    else -> "Boss, abhi AI server se jawab nahi mila, please dobara puchiye."
+                                }
+                                AssistantLanguage.HINDI -> when {
                                     configIssue -> "बॉस, अभी क्लाउड AI से संपर्क नहीं हो पाया।"
                                     !latestTelemetry.internetConnected -> "बॉस, अभी इंटरनेट बंद है — कृपया इंटरनेट चालू करके दोबारा पूछिए।"
                                     else -> "बॉस, अभी AI सर्वर से जवाब नहीं मिला — कृपया दोबारा पूछिए।"
@@ -754,6 +801,7 @@ class LeonViewModel(
                     }
                 }
             } finally {
+                _streamingReplyText.value = ""
                 _isThinking.value = false
             }
         }
@@ -1289,6 +1337,7 @@ class LeonViewModel(
     }
 
     fun updateLanguage(language: AssistantLanguage) {
+        LeonVoiceService.setLanguage(appContext, language)
         viewModelScope.launch(Dispatchers.IO) {
             repository.updatePreferences(defaultLanguage = language)
             cloudSync?.pushPreferencesToCloud(repository.getPreferencesOnce())
@@ -1329,12 +1378,28 @@ class LeonViewModel(
         LeonRuntimePrefs.setHumanVoicePersona(appContext, persona)
     }
 
-    fun testSweetGirlVoice() {
+    fun previewHumanVoicePersona(persona: String) {
+        LeonRuntimePrefs.setHumanVoicePersona(appContext, persona)
+        testVoiceForLanguage(currentLanguage(), personaOverride = persona)
+    }
+
+    fun testVoiceForLanguage(
+        language: AssistantLanguage = currentLanguage(),
+        personaOverride: String? = null
+    ) {
+        _voiceRepliesEnabled.value = true
         speakOutLoud(
-            "नमस्ते बॉस! मैं अली बोल रही हूँ, मेरी आवाज़ अब बिल्कुल इंसान जैसी नैचुरल, मीठी और फ्रेश है!",
-            AssistantLanguage.HINDI,
-            currentVoiceSpeed()
+            text = language.sampleGreeting,
+            language = language,
+            speed = currentVoiceSpeed(),
+            queueMode = TextToSpeech.QUEUE_FLUSH,
+            forceForeground = true,
+            personaOverride = personaOverride
         )
+    }
+
+    fun testSweetGirlVoice() {
+        testVoiceForLanguage(currentLanguage())
     }
 
     fun clearConversation() {

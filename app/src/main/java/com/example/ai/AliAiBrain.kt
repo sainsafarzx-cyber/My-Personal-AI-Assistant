@@ -1,7 +1,9 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.core.ensureFirebaseAndAppCheckInitialized
 import com.example.data.ActionType
 import com.example.data.AliBrainResult
 import com.example.data.AssistantLanguage
@@ -43,8 +45,15 @@ import java.net.UnknownHostException
 
 private const val TAG = "AliAiBrain"
 
-class AliAiBrain : AiRepository {
+class AliAiBrain(
+    private val appContext: Context? = null
+) : AiRepository {
     override val isLiveCloudEnabled: Boolean = true
+
+    private fun ensureFirebaseReady() {
+        val ctx = appContext ?: return
+        ensureFirebaseAndAppCheckInitialized(ctx)
+    }
 
     private val actionSchema = Schema.obj(
         properties = mapOf(
@@ -86,10 +95,10 @@ class AliAiBrain : AiRepository {
     private val responseSchemaObj = Schema.obj(
         properties = mapOf(
             "replyText" to Schema.string(
-                description = "Natural, empathetic, human-like, principled ALI AI reply in Hindi, English, or Hinglish."
+                description = "Natural, empathetic, human-like, principled ALI AI reply in Hindi, Hinglish, English, Urdu, or Bengali matching the requested language."
             ),
             "spokenLanguage" to Schema.enumeration(
-                values = listOf("hi", "en", "hinglish"),
+                values = listOf("hi", "hinglish", "en", "ur", "bn"),
                 description = "Language code of replyText."
             ),
             "emotionalTone" to Schema.string(
@@ -218,8 +227,8 @@ class AliAiBrain : AiRepository {
         1. Answer ONLY the exact question or situation the user brought up. Stay 100% focused on their true intent.
         2. NEVER drift onto unrelated topics or add unsolicited lectures or filler.
         3. NEVER answer blindly — understand both the emotional subtext and literal meaning before replying.
-        4. If the user speaks/writes in Hindi or Hinglish, reply in warm, natural Hindi (`spokenLanguage = "hi"`).
-        5. If the user speaks/writes in English, reply in clear, natural English (`spokenLanguage = "en"`).
+        4. Match the active Response Language Required in SYSTEM CONTEXT (Hindi='hi', Hinglish='hinglish', English='en', Urdu='ur', Bengali='bn'), OR if the user switches language directly in their latest message, reply naturally in that language with the matching `spokenLanguage` code.
+        5. Speak in clean, warm, everyday conversational tone suitable for natural speech synthesis (avoid stiff textbook phrasing; keep Urdu in Urdu/Hindustani script or Bengali in Bangla script when selected).
         6. If the message is unclear, incomplete, or ambiguous, gently ask a brief clarifying question instead of guessing.
         7. NEVER fabricate facts, statistics, names, or false information. Be honest when unsure.
         8. Keep answers natural, clear, and well-paced (1–3 crisp, expressive sentences for normal voice turns, or deeper thoughtful support when the user is sharing feelings or asking for guidance).
@@ -294,15 +303,101 @@ class AliAiBrain : AiRepository {
         return false
     }
 
-    private suspend fun collectStreamText(model: GenerativeModel, prompt: String): String {
+    private suspend fun collectStreamText(
+        model: GenerativeModel,
+        prompt: String,
+        onPartialText: ((String) -> Unit)? = null
+    ): String {
         val sb = StringBuilder()
         model.generateContentStream(prompt).collect { chunk ->
             val delta = chunk.text
             if (!delta.isNullOrEmpty()) {
                 sb.append(delta)
+                onPartialText?.invoke(sb.toString())
             }
         }
         return sb.toString().trim()
+    }
+
+    private val fastChatSystemInstructionText = """
+        You are ALI AI (लियोन AI) — an ultra-fast, warm, highly intelligent personal AI companion like ChatGPT.
+        Your goal is to talk naturally, warmly, and brilliantly about ANYTHING the user asks (daily chat, knowledge, science, history, tech, coding, writing, translations, advice, feelings, creative ideas, jokes, or casual conversation).
+
+        SPEED & CONVERSATION STYLE RULES:
+        1. Answer immediately, directly, and accurately — ZERO filler ("ज़रूर, मैं बताती हूँ..."), ZERO robotic disclaimers, ZERO JSON. Output plain natural text ONLY.
+        2. Match the active Response Language Required in SYSTEM CONTEXT (Hindi='hi', Hinglish='hinglish', English='en', Urdu='ur', Bengali='bn'), OR immediately switch if the user writes/speaks in a different language in their latest turn.
+        3. Match depth naturally:
+           - For quick spoken questions or casual conversation: give a crisp, clear, expressive 2–4 sentence answer that sounds wonderful when read aloud.
+           - When the user asks to explain in detail, write an essay/story/email/code, or compare things: give a clean, well-structured, comprehensive explanation or solution.
+        4. Avoid markdown clutter like `###`, `**bold**`, or long asterisks for normal voice questions so TTS sounds fresh and human. (Use clean code blocks ONLY when the user specifically asks for programming code.)
+        5. Remember `Recent Conversation`, `Owner / App Creator`, and `Saved Permanent & Approved User Memories` seamlessly so follow-ups ("क्यों?", "और बताओ", "Tell me more", "Why?") feel human and attentive.
+        6. Address the user warmly (by Owner Name if known, or "बॉस" / naturally). Be honest if you're unsure of a real-time fact, and politely refuse harmful requests.
+    """.trimIndent()
+
+    private val fastChatModel by lazy {
+        aiClient.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text(fastChatSystemInstructionText)
+            }
+        )
+    }
+
+    internal fun isLikelyDeviceActionPrompt(rawPrompt: String): Boolean {
+        val lower = rawPrompt.trim().lowercase()
+        if (lower.isEmpty()) return false
+
+        val hasActionVerb = Regex(
+            "(खोलो|खोल|चालू|ऑन करो|बंद करो|ऑफ करो|लगाओ|भेजो|बजाओ|रोको|चलाओ|हटाओ|दिखाओ|सुनाओ|बढ़ाओ|कम करो|याद रखो|याद रखना|सेव करो|" +
+                "\\b(?:open|turn on|turn off|switch on|switch off|toggle|enable|disable|call|dial|ring|send|text|message|set|create|add|play|pause|resume|stop|next|previous|skip|increase|decrease|mute|unmute|read|scan|flash|remember|save|post|share)\\b)"
+        ).containsMatchIn(lower)
+
+        val isConceptualQuestion = Regex(
+            "(क्या होता है|क्या है|कैसे काम|फर्क|अंतर|मतलब|क्यों|कब|इतिहास|परिभाषा|समझाओ|" +
+                "\\b(?:what is|what are|how does|how do|why does|why is|difference between|explain|meaning of|history of|who invented|define)\\b)"
+        ).containsMatchIn(lower) && !hasActionVerb
+
+        if (isConceptualQuestion) {
+            return false
+        }
+
+        val strongDeviceOrMemoryKeywords = listOf(
+            "flashlight", "torch", "फ्लैशलाइट", "टॉर्च",
+            "whatsapp", "व्हाट्सएप", "sms", "मैसेज भेज", "संदेश भेज",
+            "alarm", "अलार्म", "timer", "टाइमर",
+            "wifi", "wi-fi", "वाई-फाई", "वाई फाई", "bluetooth", "ब्लूटूथ",
+            "brightness", "ब्राइटनेस", "volume", "वॉल्यूम",
+            "battery", "बैटरी", "notification", "नोटिफिकेशन", "अधिसूचना",
+            "morse", "मॉर्स", "air gesture", "एयर जेस्चर", "sixth sense", "आसपास स्कैन", "scan environment",
+            "life compass", "सही राह", "call receptionist", "कॉल रिसेप्शनिस्ट", "कॉल असिस्टेंट",
+            "हमेशा याद रखो", "याद रखना", "remember forever", "मेरा नाम", "किसने बनाया", "app creator", "owner name",
+            "यादें बताओ", "my memories", "मेरी यादें",
+            "ताज़ा न्यूज़", "news सुनाओ", "ताजा खबर", "ताज़ा खबरें", "breaking news",
+            "गाना बजाओ", "गाना चलाओ", "म्यूजिक प्ले", "play music", "pause music", "stop music", "next song",
+            "instagram", "facebook", "story post", "स्टोरी लगाओ", "रील पोस्ट",
+            "eye ai", "कैमरा से पहचान", "कैमरा खोल", "settings खोल", "youtube पर",
+            "इंटरनेट ऑन", "इंटरनेट ऑफ", "इंटरनेट बंद", "इंटरनेट चालू", "internet on", "internet off", "mobile data",
+            "टास्क बना", "create task", "रिमाइंडर", "set reminder", "रूटीन", "routine",
+            "मम्मी को कॉल", "पापा को कॉल", "कॉल लगाओ", "कॉल करो"
+        )
+        if (strongDeviceOrMemoryKeywords.any { lower.contains(it) }) {
+            return true
+        }
+
+        if (hasActionVerb && Regex(
+                "(torch|light|लाइट|wifi|data|नेट|इंटरनेट|app|ऐप|youtube|whatsapp|chrome|camera|maps|spotify|gmail|clock|settings|music|song|गाना|call|कॉल|phone|फ़ोन|स्क्रीन|screen|home|back|recents|alarm|timer|task|reminder)"
+            ).containsMatchIn(lower)
+        ) {
+            return true
+        }
+
+        return false
     }
 
     private val structuredModel by lazy {
@@ -335,7 +430,7 @@ class AliAiBrain : AiRepository {
             systemInstruction = content {
                 text(
                     aliSystemInstructionText + "\n\nRespond ONLY with a valid JSON object matching keys: " +
-                        "replyText (string), spokenLanguage ('hi'|'en'|'hinglish'), actions (array of {type, target, payload, requiresConfirmation, confirmationReason}), suggestions (array of strings)."
+                        "replyText (string), spokenLanguage ('hi'|'hinglish'|'en'|'ur'|'bn'), actions (array of {type, target, payload, requiresConfirmation, confirmationReason}), suggestions (array of strings)."
                 )
             }
         )
@@ -353,7 +448,7 @@ class AliAiBrain : AiRepository {
             systemInstruction = content {
                 text(
                     aliSystemInstructionText + "\n\nRespond with a valid JSON object matching keys: " +
-                        "replyText (string), spokenLanguage ('hi'|'en'|'hinglish'), actions (array), suggestions (array)."
+                        "replyText (string), spokenLanguage ('hi'|'hinglish'|'en'|'ur'|'bn'), actions (array), suggestions (array)."
                 )
             }
         )
@@ -468,8 +563,10 @@ class AliAiBrain : AiRepository {
         telemetry: DeviceTelemetry,
         recentNotifications: List<CapturedNotification>,
         ownerName: String,
-        creatorTagline: String
+        creatorTagline: String,
+        onPartialReply: (String) -> Unit
     ): Result<AliBrainResult> = withContext(Dispatchers.IO) {
+        ensureFirebaseReady()
         val targetLanguage = AssistantLanguage.detectFromInput(userPrompt, defaultLanguage)
         val cleanHistory = history
             .filter { it.text.isNotBlank() && !it.actionSummary.equals("INFO", ignoreCase = true) }
@@ -487,7 +584,7 @@ class AliAiBrain : AiRepository {
 
         val contextBlock = buildString {
             appendLine("=== SYSTEM CONTEXT ===")
-            appendLine("Response Language Required: ${targetLanguage.code} (${targetLanguage.label}) — Answer in ${if (targetLanguage == AssistantLanguage.ENGLISH) "English" else "Hindi"}.")
+            appendLine("Response Language Required: ${targetLanguage.code} (${targetLanguage.label}) — Answer naturally in ${targetLanguage.promptName}.")
             appendLine("Owner / App Creator (REMEMBER FOREVER): ${ownerName.ifBlank { "Not set yet" }}")
             if (creatorTagline.isNotBlank()) {
                 appendLine("Creator Tagline: $creatorTagline")
@@ -537,6 +634,50 @@ class AliAiBrain : AiRepository {
             }
             appendLine("=== CURRENT USER QUESTION / INPUT (Answer THIS directly) ===")
             appendLine(userPrompt)
+        }
+
+        val needsStructuredAction = isLikelyDeviceActionPrompt(userPrompt)
+        if (!needsStructuredAction) {
+            try {
+                val rawFastText = withTimeout(14_000L) {
+                    collectStreamText(fastChatModel, contextBlock) { partial ->
+                        val cleanedPartial = partial
+                            .removePrefix("```")
+                            .trimStart()
+                        if (cleanedPartial.isNotBlank()) {
+                            onPartialReply(cleanedPartial)
+                        }
+                    }
+                }
+                val cleanedReply = rawFastText
+                    .removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
+                if (cleanedReply.isNotBlank()) {
+                    return@withContext Result.success(
+                        AliBrainResult(
+                            replyText = cleanedReply,
+                            spokenLanguage = AssistantLanguage.detectFromInput(cleanedReply, targetLanguage),
+                            actions = listOf(DeviceAction(type = ActionType.SPEAK_ONLY)),
+                            suggestions = emptyList()
+                        )
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Fast chat model timed out (14s), falling back to structuredModel", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (fastError: Exception) {
+                val described = describeError(fastError)
+                Log.w(TAG, "Fast chat model failed ($described), evaluating fallback", fastError)
+                if (isConfigOrPermissionIssue(fastError) || described.contains("Internet / DNS unavailable")) {
+                    return@withContext Result.failure(fastError)
+                }
+                if (!isTransientAiFailure(fastError) && described.contains("400")) {
+                    return@withContext Result.failure(fastError)
+                }
+            }
         }
 
         return@withContext try {
@@ -638,12 +779,15 @@ class AliAiBrain : AiRepository {
         question: String,
         language: AssistantLanguage
     ): Result<String> = withContext(Dispatchers.IO) {
+        ensureFirebaseReady()
         try {
             val promptText = if (question.isBlank()) {
                 when (language) {
                     AssistantLanguage.HINDI -> "इस इमेज का विश्लेषण करें और मुख्य बातें हिंदी में बताएं।"
                     AssistantLanguage.HINGLISH -> "Is image ko analyze karo aur key details Hinglish me batao."
                     AssistantLanguage.ENGLISH -> "Analyze this image and summarize the key details concisely."
+                    AssistantLanguage.URDU -> "اس تصویر کا تجزیہ کریں اور اہم باتیں آسان اردو میں بتائیں۔"
+                    AssistantLanguage.BENGALI -> "এই ছবিটি বিশ্লেষণ করুন এবং মূল বিষয়গুলো সংক্ষেপে বাংলায় বলুন।"
                 }
             } else {
                 question
@@ -678,6 +822,7 @@ class AliAiBrain : AiRepository {
         deviceTelemetry: DeviceTelemetry,
         language: AssistantLanguage
     ): Result<AliBrainResult> = withContext(Dispatchers.IO) {
+        ensureFirebaseReady()
         val luxDesc = if (sixthSense.lightAvailable && sixthSense.ambientLux != null) {
             "${sixthSense.ambientLux.toInt()} Lux"
         } else {
@@ -733,6 +878,7 @@ class AliAiBrain : AiRepository {
         incomingText: String,
         language: AssistantLanguage
     ): Result<String> = withContext(Dispatchers.IO) {
+        ensureFirebaseReady()
         try {
             val prompt = "Draft a polite, short, natural WhatsApp reply to '$sender' who wrote: \"$incomingText\". " +
                 "Language: ${language.label}. Return only the reply message text."
@@ -768,6 +914,7 @@ class AliAiBrain : AiRepository {
             postType = postType,
             language = language
         )
+        ensureFirebaseReady()
         try {
             val platformLabel = platforms.joinToString(", ") { it.displayName }
             val prompt = "Write one engaging short social media caption (with 3-4 trending hashtags) for a ${postType.label} on $platformLabel. " +
@@ -820,6 +967,7 @@ class AliAiBrain : AiRepository {
             appendLine(query)
         }
 
+        ensureFirebaseReady()
         try {
             val response = withTimeout(15_000L) {
                 lifeCompassModel.generateContent(promptBlock)
@@ -889,6 +1037,7 @@ class AliAiBrain : AiRepository {
             appendLine("Task: Proactively think like a caring wise human partner and suggest the healthiest, clearest Right Path for this exact moment.")
         }
 
+        ensureFirebaseReady()
         try {
             val response = withTimeout(12_000L) {
                 proactiveCompassModel.generateContent(promptBlock)
@@ -961,6 +1110,7 @@ class AliAiBrain : AiRepository {
             appendLine(callerUtterance)
         }
 
+        ensureFirebaseReady()
         try {
             val response = withTimeout(12_000L) {
                 callReceptionistModel.generateContent(promptBlock)
@@ -997,8 +1147,13 @@ class AliAiBrain : AiRepository {
         val jsonText = extractJsonObject(rawResponse)
         val json = JSONObject(jsonText)
         val replyText = json.optCleanString("replyText").ifBlank {
-            if (fallbackLanguage == AssistantLanguage.ENGLISH) "Okay Boss, done."
-            else "जी बॉस, कमांड प्रोसेस हो गई है।"
+            when (fallbackLanguage) {
+                AssistantLanguage.ENGLISH -> "Okay Boss, done."
+                AssistantLanguage.HINGLISH -> "Ji Boss, command complete ho gaya."
+                AssistantLanguage.URDU -> "جی باس، کمانڈ مکمل ہو گئی ہے۔"
+                AssistantLanguage.BENGALI -> "জি বস, কমান্ড সম্পূর্ণ হয়েছে।"
+                AssistantLanguage.HINDI -> "जी बॉस, कमांड प्रोसेस हो गई है।"
+            }
         }
         val lang = AssistantLanguage.fromCode(
             json.optCleanString("spokenLanguage").ifBlank { fallbackLanguage.code }
@@ -1091,12 +1246,14 @@ class AliAiBrain : AiRepository {
             val combined = generateSequence(error) { it.cause }
                 .mapNotNull { it.localizedMessage?.trim() }
                 .joinToString(" ")
-            return combined.contains("FirebaseApp", ignoreCase = true) ||
-                combined.contains("not initialized", ignoreCase = true) ||
+            return combined.contains("Default FirebaseApp is not initialized", ignoreCase = true) ||
                 combined.contains("google-services", ignoreCase = true) ||
+                combined.contains("google_app_id", ignoreCase = true) ||
                 combined.contains("403") ||
                 combined.contains("app check", ignoreCase = true) ||
+                combined.contains("appcheck", ignoreCase = true) ||
                 combined.contains("attestation", ignoreCase = true) ||
+                combined.contains("PERMISSION_DENIED", ignoreCase = true) ||
                 combined.contains("API key", ignoreCase = true)
         }
 
@@ -1106,9 +1263,13 @@ class AliAiBrain : AiRepository {
                 .filter { it.isNotEmpty() }
                 .distinct()
             val combined = messages.joinToString(" -> ").take(240)
-            val isFirebaseUnconfigured = combined.contains("FirebaseApp", ignoreCase = true) ||
-                combined.contains("not initialized", ignoreCase = true) ||
-                combined.contains("google-services", ignoreCase = true)
+            val isMissingDefaultFirebaseApp =
+                combined.contains("Default FirebaseApp is not initialized", ignoreCase = true) ||
+                    combined.contains("google-services", ignoreCase = true) ||
+                    combined.contains("google_app_id", ignoreCase = true)
+            val isFirebaseInitError = !isMissingDefaultFirebaseApp &&
+                (combined.contains("FirebaseApp", ignoreCase = true) ||
+                    combined.contains("not initialized", ignoreCase = true))
             val isTimeout = error is TimeoutCancellationException ||
                 chain.any { it is SocketTimeoutException } ||
                 combined.contains("timeout", ignoreCase = true)
@@ -1118,7 +1279,9 @@ class AliAiBrain : AiRepository {
                 combined.contains("network", ignoreCase = true)
             val isAppCheck = combined.contains("403") ||
                 combined.contains("app check", ignoreCase = true) ||
-                combined.contains("attestation", ignoreCase = true)
+                combined.contains("appcheck", ignoreCase = true) ||
+                combined.contains("attestation", ignoreCase = true) ||
+                combined.contains("PERMISSION_DENIED", ignoreCase = true)
             val appCheckHint = if (
                 com.example.core.AppCheckDiagnostics.providerMode == "debug" &&
                 !com.example.core.AppCheckDiagnostics.hasDebugSecret
@@ -1129,11 +1292,18 @@ class AliAiBrain : AiRepository {
             }
 
             return when {
-                isFirebaseUnconfigured -> "Cloud AI config missing (google-services.json not bundled in this APK)"
-                isAppCheck -> "App Check / Firebase permission error (403)$appCheckHint: $combined"
-                isTimeout -> "Request timed out. Please check internet speed and try again."
-                isNetwork -> "Internet / DNS unavailable: ${combined.ifBlank { error::class.java.simpleName }}"
-                else -> "${error::class.java.simpleName}$appCheckHint: ${combined.ifBlank { "Unknown ALI AI error" }}"
+                isMissingDefaultFirebaseApp ->
+                    "Cloud AI config missing (google-services.json not bundled in this APK): $combined"
+                isAppCheck ->
+                    "App Check / Firebase permission error (403)$appCheckHint: $combined"
+                isFirebaseInitError ->
+                    "Firebase initialization error$appCheckHint: $combined"
+                isTimeout ->
+                    "Request timed out. Please check internet speed and try again."
+                isNetwork ->
+                    "Internet / DNS unavailable: ${combined.ifBlank { error::class.java.simpleName }}"
+                else ->
+                    "${error::class.java.simpleName}$appCheckHint: ${combined.ifBlank { "Unknown ALI AI error" }}"
             }
         }
     }
