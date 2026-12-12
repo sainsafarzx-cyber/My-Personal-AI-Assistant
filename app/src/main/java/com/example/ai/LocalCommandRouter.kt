@@ -34,8 +34,10 @@ object LocalCommandRouter {
 
     private val validSingleWordTokens = setOf(
         "hi", "hey", "hello", "bye", "goodbye", "namaste", "salam", "help", "test", "sos",
-        "time", "date", "news", "music", "stop", "ali", "leon",
-        "हेलो", "हाय", "नमस्ते", "सलाम", "बाय", "अलविदा", "सुनो", "बोलो", "सुनाओ",
+        "time", "date", "news", "music", "stop", "ali", "leon", "suniye", "achha", "accha",
+        "theek", "thik", "dhanyawad", "shukriya", "thanks", "thankyou", "ok", "okay",
+        "हेलो", "हेल्लो", "हाय", "नमस्ते", "नमस्कार", "सलाम", "बाय", "अलविदा",
+        "सुनो", "सुनिए", "बोलो", "सुनाओ", "ठीक", "अच्छा", "धन्यवाद", "शुक्रिया",
         "अली", "लियोन", "टेस्ट", "मदद", "हेल्प", "गाना", "म्यूजिक", "म्यूज़िक",
         "समाचार", "खबरें", "न्यूज़", "नेट", "रुको", "स्टॉप", "चुप",
         "سلام", "مدد", "خبریں", "নমস্কার", "হ্যালো", "সালাম", "সাহায্য", "খবর"
@@ -319,13 +321,49 @@ object LocalCommandRouter {
             Regex("(?i)\\bjoke\\b").containsMatchIn(lower)) &&
             (lower.contains("सुनाओ") || lower.contains("tell") || wordCount <= 4)
 
+        val didNotUnderstand = lower in setOf(
+            "मुझे समझ नहीं आया", "मैं समझ नहीं पाया", "मैं समझ नहीं पा रहा", "कुछ समझ नहीं आया",
+            "समझ नहीं आया", "समझ नहीं आ रहा", "फिर से समझाओ", "आसान भाषा में समझाओ",
+            "samajh nahi aaya", "mujhe samajh nahi aaya", "i didn't understand", "i don't understand",
+            "didn't understand", "explain simply"
+        ) || lower.contains("समझ नहीं आया") || lower.contains("समझ नहीं पाया")
+        val angryTone = !clean.endsWith("?") && (
+            lower.contains("बकवास") || lower.contains("बेकार") || lower.contains("दिमाग खराब") ||
+                lower.contains("गुस्सा") || lower.contains("झुंझला") || lower.contains("stupid") ||
+                lower.contains("useless") || lower.contains("bakwas")
+            )
+
         return when {
+            didNotUnderstand -> {
+                AliBrainResult(
+                    replyText = when (detectedLang) {
+                        AssistantLanguage.ENGLISH -> "No problem at all — let me explain it in simple, easy words. Which part should I clarify?"
+                        AssistantLanguage.HINGLISH -> "Koi baat nahi, main aapko aasan bhasha mein samjhata hoon. Bataiye kis baat ko fir se simple tarike se samjhaun?"
+                        else -> "कोई बात नहीं, मैं आपको आसान भाषा में समझाता हूँ। बताइए किस बात को फिर से सरल शब्दों में समझाऊँ?"
+                    },
+                    spokenLanguage = detectedLang,
+                    actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                    suggestions = listOf("आसान उदाहरण दो", "फिर से बताओ")
+                )
+            }
+            angryTone -> {
+                AliBrainResult(
+                    replyText = when (detectedLang) {
+                        AssistantLanguage.ENGLISH -> "That's okay — I'm trying to understand your point calmly. Please tell me what's bothering you so I can fix it."
+                        AssistantLanguage.HINGLISH -> "Koi baat nahi, main aapki baat samajhne ki koshish karta hoon. Bataiye kya dikkat hui?"
+                        else -> "कोई बात नहीं, मैं आपकी बात समझने की कोशिश करता हूँ। बताइए क्या बात है, ताकि मैं सही मदद कर सकूँ।"
+                    },
+                    spokenLanguage = detectedLang,
+                    actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                    suggestions = listOf("मुझे यह पसंद नहीं आया", "मदद करो")
+                )
+            }
             isShortThanksOrPraise -> {
                 AliBrainResult(
-                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
-                        "You're welcome! Let me know whenever you need help."
-                    } else {
-                        "आपका स्वागत है $boss! मैं हमेशा आपकी सेवा के लिए तैयार हूँ।"
+                    replyText = when (detectedLang) {
+                        AssistantLanguage.ENGLISH -> "You're welcome! Let me know if you need any other help."
+                        AssistantLanguage.HINGLISH -> "Aapka swagat hai! Koi aur madad chahiye to bataiye."
+                        else -> "आपका स्वागत है! कोई और मदद चाहिए तो बताइए।"
                     },
                     spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
@@ -425,14 +463,14 @@ object LocalCommandRouter {
                 lower.contains("क्या हाल") || lower.contains("kaisi ho") || lower.contains("kaise ho") ||
                 lower.contains("how are you") -> {
                 AliBrainResult(
-                    replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
-                        "I'm doing great, thank you! How can I help you today?"
-                    } else {
-                        "मैं ठीक हूँ $boss, बस आप बताइए — आप कैसे हैं?"
+                    replyText = when (detectedLang) {
+                        AssistantLanguage.ENGLISH -> "I'm doing great, thank you! How can I help you today?"
+                        AssistantLanguage.HINGLISH -> "Main bilkul theek hoon. Aap bataiye, main aapki kya madad kar sakta hoon?"
+                        else -> "मैं बिल्कुल ठीक हूँ। आप बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
                     },
                     spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                    suggestions = listOf("मैं भी ठीक हूँ", "तुम क्या कर रही हो?", "गाना बजाओ")
+                    suggestions = listOf("मैं भी ठीक हूँ", "गाना बजाओ")
                 )
             }
             lower.contains("क्या कर रही हो") || lower.contains("क्या कर रहे हो") ||
@@ -442,20 +480,20 @@ object LocalCommandRouter {
                     replyText = if (detectedLang == AssistantLanguage.ENGLISH) {
                         "I'm ready and waiting for your question! What would you like to ask or do?"
                     } else {
-                        "मैं आपका इंतज़ार कर रही थी $boss! बताइए, आज क्या बात करें या क्या काम करना है?"
+                        "मैं यहीं हूँ और आपकी बात सुनने के लिए तैयार हूँ! बताइए, आज क्या बात करें या क्या काम करना है?"
                     },
                     spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                    suggestions = listOf("बस गपशप करते हैं", "कैसी हो?", "ताज़ा न्यूज़ सुनाओ")
+                    suggestions = listOf("बस गपशप करते हैं", "आप कैसे हैं?", "ताज़ा न्यूज़ सुनाओ")
                 )
             }
             lower.contains("बात विचार") || lower.contains("बात करते") ||
                 lower.contains("गपशप") || lower.contains("बोर हो") -> {
                 AliBrainResult(
-                    replyText = "बिल्कुल $boss! मैं यहीं आपके पास हूँ — आप दिल खोलकर बात कीजिए। बताइए आज मन में क्या चल रहा है?",
+                    replyText = "बिल्कुल! मैं यहीं आपके साथ हूँ — आप आराम से बात कीजिए। बताइए आज किस विषय पर बात करें?",
                     spokenLanguage = detectedLang,
                     actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                    suggestions = listOf("कैसी हो?", "गाना बजाओ", "ताज़ा न्यूज़ सुनाओ")
+                    suggestions = listOf("एक कहानी सुनाओ", "चुटकुला सुनाओ", "गाना बजाओ")
                 )
             }
             else -> HumanWisdomEngine.tryBuildOfflineHumanGuidanceResult(
@@ -639,14 +677,207 @@ object LocalCommandRouter {
         return Triple(key, fact.take(450), category)
     }
 
+    private fun routePoliteConversationBasics(
+        clean: String,
+        lower: String,
+        lang: AssistantLanguage,
+        ownerName: String
+    ): AliBrainResult? {
+        val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
+
+        // 1. Preserve wake-word boss greetings ("Hey Ali" / "हे अली" etc.)
+        if (lower in setOf(
+                "hey ali", "hi ali", "ok ali", "hello ali",
+                "हे अली", "हाय अली", "ओके अली", "है अली", "हलो अली",
+                "hey leon", "hi leon", "ok leon", "hello leon", "leon", "लियोन", "हे लियोन"
+            )
+        ) {
+            val isLeonEnglish = lower in setOf("hey leon", "hi leon", "ok leon", "hello leon", "leon")
+            val spokenLang = if (isLeonEnglish) AssistantLanguage.ENGLISH else lang
+            val reply = when (spokenLang) {
+                AssistantLanguage.ENGLISH ->
+                    if (ownerName.isNotBlank()) "Hello $ownerName! How can I help you today?"
+                    else "Hello! I'm Ali AI. How can I help you today?"
+                AssistantLanguage.HINGLISH ->
+                    "Hey ${ownerName.ifBlank { "Boss" }}! Bataiye, main aapki kya help kar sakta hoon?"
+                AssistantLanguage.URDU ->
+                    "جی ${ownerName.ifBlank { "باس" }}! بتائیے، میں آپ کی کیا مدد کر سکتا ہوں؟"
+                AssistantLanguage.BENGALI ->
+                    "হ্যাঁ ${ownerName.ifBlank { "বস" }}! বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+                AssistantLanguage.HINDI ->
+                    "जी $bossLabel! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = spokenLang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("आप कैसे हैं?", "एक कहानी सुनाओ", "गाना बजाओ")
+            )
+        }
+
+        // 2. "हेलो" -> "जी नमस्ते! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+        if (lower in setOf("हेलो", "हेल्लो", "हेलो जी", "हाय")) {
+            val reply = if (lang == AssistantLanguage.HINGLISH) {
+                "Ji namaste! Bataiye, main aapki kya madad kar sakta hoon?"
+            } else {
+                "जी नमस्ते! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = if (lang == AssistantLanguage.HINGLISH) AssistantLanguage.HINGLISH else AssistantLanguage.HINDI,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("मुझे एक बात पूछनी है", "आप कैसे हैं?", "गाना बजाओ")
+            )
+        }
+
+        // 3. "नमस्ते" / "सुनिए" -> "जी बिल्कुल, बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+        if (lower in setOf(
+                "नमस्ते", "नमस्कार", "सुनिए", "सुनिए जी", "सुनो",
+                "अली सुनिए", "अली सुनो", "हेलो अली", "हेल्लो अली", "नमस्ते अली",
+                "namaste", "suniye", "suniye ji", "ali suniye", "ali suno"
+            )
+        ) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Yes of course, tell me how I can help you."
+                AssistantLanguage.HINGLISH -> "Ji bilkul, bataiye, main aapki kya madad kar sakta hoon?"
+                AssistantLanguage.URDU -> "جی بالکل، بتائیے، میں آپ کی کیا مدد کر سکتا ہوں؟"
+                AssistantLanguage.BENGALI -> "হ্যাঁ অবশ্যই, বলুন আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+                AssistantLanguage.HINDI -> "जी बिल्कुल, बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("मुझे एक बात पूछनी है", "एक कहानी सुनाओ", "समय बताओ")
+            )
+        }
+
+        // 4. Standalone "अली" / attention call -> "जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?"
+        if (lower in setOf("अली", "ali", "अली जी", "ali ji", "ओ अली", "अरे अली", "अली भाई")) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Yes, go ahead! How can I help you?"
+                AssistantLanguage.HINGLISH -> "Ji, bas boliye, main aapki kya madad kar sakta hoon?"
+                AssistantLanguage.URDU -> "جی، بس بولیے، میں آپ کی کیا مدد کر سکتا ہوں؟"
+                AssistantLanguage.BENGALI -> "জি, বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+                AssistantLanguage.HINDI -> "जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("मुझे एक बात पूछनी है", "ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
+            )
+        }
+
+        // 5. "मुझे एक बात पूछनी है" -> "जी बिल्कुल, पूछिए।"
+        if (lower in setOf(
+                "मुझे एक बात पूछनी है", "एक बात पूछनी है", "मुझे कुछ पूछना है",
+                "एक सवाल पूछना है", "मुझे एक सवाल पूछना है", "एक बात पूछूँ", "एक बात पूछूं",
+                "mujhe ek baat puchni hai", "mujhe ek baat puchhni hai", "ek baat puchni hai",
+                "mujhe kuch puchna hai", "ek sawal puchna hai",
+                "i want to ask something", "i have a question", "can i ask you something", "can i ask something"
+            )
+        ) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Of course, please go ahead and ask."
+                AssistantLanguage.HINGLISH -> "Ji bilkul, puchhiye."
+                AssistantLanguage.URDU -> "جی بالکل، پوچھیے۔"
+                AssistantLanguage.BENGALI -> "হ্যাঁ অবশ্যই, বলুন কী জানতে চান?"
+                AssistantLanguage.HINDI -> "जी बिल्कुल, पूछिए।"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("किसी चीज़ का मतलब पूछें", "ताज़ा न्यूज़ सुनाओ")
+            )
+        }
+
+        // 6. "धन्यवाद" -> "आपका स्वागत है! कोई और मदद चाहिए तो बताइए।"
+        val wordCount = lower.split(Regex("\\s+")).count { it.isNotBlank() }
+        val isThanks = wordCount <= 5 && !clean.endsWith("?") && (
+            lower in setOf(
+                "धन्यवाद", "बहुत धन्यवाद", "बहुत बहुत धन्यवाद", "बहुत-बहुत धन्यवाद",
+                "शुक्रिया", "थैंक यू", "थैंक्स", "धन्यवाद अली", "शुक्रिया अली",
+                "dhanyawad", "shukriya", "thank you", "thanks", "thank u", "thx",
+                "thank you ali", "thanks ali", "شکریہ", "ধন্যবাদ"
+            )
+            )
+        if (isThanks) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "You're welcome! Let me know if you need any other help."
+                AssistantLanguage.HINGLISH -> "Aapka swagat hai! Koi aur madad chahiye to bataiye."
+                AssistantLanguage.URDU -> "آپ کا خوش آمدید! کوئی اور مدد چاہیے تو بتائیے۔"
+                AssistantLanguage.BENGALI -> "আপনাকে স্বাগতম! আর কোনো সাহায্য চাইলে বলুন।"
+                AssistantLanguage.HINDI -> "आपका स्वागत है! कोई और मदद चाहिए तो बताइए।"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("एक कहानी सुनाओ", "गाना बजाओ")
+            )
+        }
+
+        // 7. "मुझे यह पसंद नहीं आया" -> "ठीक है, बताइए इसमें क्या बदलाव करना है?"
+        if (lower in setOf(
+                "मुझे यह पसंद नहीं आया", "मुझे ये पसंद नहीं आया", "यह पसंद नहीं आया",
+                "ये पसंद नहीं आया", "पसंद नहीं आया", "मुझे यह अच्छा नहीं लगा",
+                "यह अच्छा नहीं लगा", "ये अच्छा नहीं लगा", "अच्छा नहीं लगा",
+                "mujhe ye pasand nahi aaya", "mujhe yeh pasand nahi aaya",
+                "pasand nahi aaya", "achha nahi laga", "accha nahi laga",
+                "i didn't like this", "i don't like this", "i don't like it", "didn't like it"
+            )
+        ) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Alright, tell me what changes you would like me to make."
+                AssistantLanguage.HINGLISH -> "Theek hai, bataiye ismein kya badlav karna hai?"
+                AssistantLanguage.URDU -> "ٹھیک ہے، بتائیے اس میں کیا تبدیلی کرنی ہے؟"
+                AssistantLanguage.BENGALI -> "ঠিক আছে, বলুন এতে কী পরিবর্তন করতে হবে?"
+                AssistantLanguage.HINDI -> "ठीक है, बताइए इसमें क्या बदलाव करना है?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("आसान भाषा में बताओ", "छोटा जवाब दो")
+            )
+        }
+
+        // 8. "अच्छा ठीक है" -> "जी ठीक है!"
+        if (lower in setOf(
+                "अच्छा ठीक है", "ठीक है", "जी ठीक है", "ठीक है जी", "अच्छा जी", "अच्छा",
+                "ओके ठीक है", "ok ठीक है", "achha theek hai", "accha thik hai",
+                "theek hai", "thik hai", "ji theek hai", "achha", "ok", "okay", "alright"
+            )
+        ) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Alright!"
+                AssistantLanguage.HINGLISH -> "Ji theek hai!"
+                AssistantLanguage.URDU -> "جی ٹھیک ہے!"
+                AssistantLanguage.BENGALI -> "জি, ঠিক আছে!"
+                AssistantLanguage.HINDI -> "जी ठीक है!"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("एक कहानी सुनाओ", "ताज़ा न्यूज़ सुनाओ")
+            )
+        }
+
+        return null
+    }
+
     private fun routeCompanionSmallTalk(
         lower: String,
+        lang: AssistantLanguage,
         ownerName: String
     ): AliBrainResult? {
         val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
         val normalized = lower
             .replace(
-                Regex("^(?:(?:hey|hi|ok|hello|हे|हाय|ही|ओके|अरे|सुनो|अली|लिया|lia|ali|तुम|आप|अभी|आजकल|बस|प्लीज|please)\\s+)+"),
+                Regex("^(?:(?:hey|hi|ok|hello|हे|हाय|ही|ओके|अरे|सुनो|सुनिए|अली|लिया|lia|ali|तुम|आप|अभी|आजकल|बस|प्लीज|please)\\s+)+"),
                 ""
             )
             .replace(Regex("\\s+(?:अली|लिया|ali|lia|जी|यार|बॉस|ना|भाई)$"), "")
@@ -654,14 +885,10 @@ object LocalCommandRouter {
 
         if (normalized.isEmpty()) return null
 
-        val isHowAreYou = normalized in setOf(
-            "कैसे हो", "कैसे हैं", "कैसा है", "कैसी हो", "कैसी हैं",
-            "क्या हाल है", "क्या हाल", "हाल चाल", "हाल चाल कैसा है",
-            "kaise ho", "kaisi ho", "kya haal", "kya haal hai",
-            "how are you", "how r u", "how are u"
-        ) || Regex("^(?:आप|तुम)?\\s*(?:कैसी|कैसे)\\s*(?:हो|हैं)\\??$").matches(normalized)
+        val isFeminineLiaHowAreYou = (lower.contains("लिया") || lower.contains("lia") || normalized.contains("कैसी") || normalized.contains("kaisi")) &&
+            normalized in setOf("कैसी हो", "कैसी हैं", "kaisi ho")
 
-        if (isHowAreYou) {
+        if (isFeminineLiaHowAreYou) {
             return AliBrainResult(
                 replyText = "मैं ठीक हूँ $bossLabel, बस आप बताइए — आप कैसे हैं?",
                 spokenLanguage = AssistantLanguage.HINDI,
@@ -670,18 +897,56 @@ object LocalCommandRouter {
             )
         }
 
-        val isWhatDoing = normalized in setOf(
-            "क्या कर रही हो", "क्या कर रहे हो", "क्या कर रही हैं", "क्या हो रहा है",
-            "kya kar rahi ho", "kya kar rahe ho", "kya ho raha hai",
-            "what are you doing", "what r u doing", "what are u doing"
-        ) || Regex("^(?:तुम|आप)?\\s*(?:अभी\\s+)?क्या\\s+कर\\s+(?:रही|रहे)\\s+(?:हो|हैं|थी|थे)\\??$").matches(normalized)
+        val isHowAreYou = normalized in setOf(
+            "कैसे हो", "कैसे हैं", "कैसा है", "कैसी हो", "कैसी हैं",
+            "क्या हाल है", "क्या हाल", "हाल चाल", "हाल चाल कैसा है",
+            "kaise ho", "kaise hain", "kaisi ho", "kya haal", "kya haal hai",
+            "how are you", "how r u", "how are u"
+        ) || Regex("^(?:आप|तुम)?\\s*(?:कैसी|कैसे)\\s*(?:हो|हैं)\\??$").matches(normalized)
 
-        if (isWhatDoing) {
+        if (isHowAreYou) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "I'm doing great! How can I help you today?"
+                AssistantLanguage.HINGLISH -> "Main bilkul theek hoon. Aap bataiye, main aapki kya madad kar sakta hoon?"
+                AssistantLanguage.URDU -> "میں بالکل ٹھیک ہوں۔ آپ بتائیے، میں آپ کی کیا مدد کر سکتا ہوں؟"
+                AssistantLanguage.BENGALI -> "আমি একদম ভালো আছি। আপনি বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+                AssistantLanguage.HINDI -> "मैं बिल्कुल ठीक हूँ। आप बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("मैं भी ठीक हूँ", "मुझे एक बात पूछनी है", "गाना बजाओ")
+            )
+        }
+
+        val isFeminineWhatDoing = normalized in setOf("क्या कर रही हो", "क्या कर रही हैं", "kya kar rahi ho")
+        if (isFeminineWhatDoing) {
             return AliBrainResult(
                 replyText = "मैं आपका इंतज़ार कर रही थी $bossLabel! बताइए, आज क्या बात करें या क्या काम करना है?",
                 spokenLanguage = AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("बस गपशप करते हैं", "कैसी हो?", "ताज़ा न्यूज़ सुनाओ")
+            )
+        }
+
+        val isWhatDoing = normalized in setOf(
+            "क्या कर रहे हो", "क्या कर रहे हैं", "क्या हो रहा है",
+            "kya kar rahe ho", "kya ho raha hai",
+            "what are you doing", "what r u doing", "what are u doing"
+        ) || Regex("^(?:तुम|आप)?\\s*(?:अभी\\s+)?क्या\\s+कर\\s+रहे\\s+(?:हो|हैं|थे)\\??$").matches(normalized)
+
+        if (isWhatDoing) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "I'm right here and ready to help you! Tell me what we should talk about or do."
+                AssistantLanguage.HINGLISH -> "Main yahin hoon aur aapki madad ke liye taiyar hoon! Bataiye aaj kya baat karein ya kya kaam karna hai?"
+                else -> "मैं यहीं हूँ और आपकी बात सुनने के लिए तैयार हूँ! बताइए, आज क्या बात करें या क्या काम करना है?"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("एक कहानी सुनाओ", "ताज़ा न्यूज़ सुनाओ", "गाना बजाओ")
             )
         }
 
@@ -692,11 +957,16 @@ object LocalCommandRouter {
             "main bhi theek hoon", "main theek hoon", "i am fine", "i'm fine", "i am good", "i'm good"
         )
         if (isUserFine) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Glad to hear that! Tell me how I can help you today."
+                AssistantLanguage.HINGLISH -> "Yeh sunkar bahut achha laga! Bataiye ab main aapki kya madad kar sakta hoon?"
+                else -> "यह सुनकर बहुत अच्छा लगा! बताइए, अब मैं आपकी क्या मदद कर सकता हूँ?"
+            }
             return AliBrainResult(
-                replyText = "यह सुनकर बहुत अच्छा लगा $bossLabel! आपकी आवाज़ सुनकर दिन बन जाता है — बताइए अब किस बारे में बात करें?",
-                spokenLanguage = AssistantLanguage.HINDI,
+                replyText = reply,
+                spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                suggestions = listOf("तुम क्या कर रही हो?", "गाना बजाओ", "ताज़ा न्यूज़ सुनाओ")
+                suggestions = listOf("मुझे एक बात पूछनी है", "गाना बजाओ", "ताज़ा न्यूज़ सुनाओ")
             )
         }
 
@@ -705,10 +975,10 @@ object LocalCommandRouter {
         )
         if (isWhereAreYou) {
             return AliBrainResult(
-                replyText = "मैं यहीं आपके साथ हूँ $bossLabel, बस एक आवाज़ की दूरी पर! हमेशा आपका इंतज़ार करती रहती हूँ।",
+                replyText = "मैं यहीं आपके साथ हूँ, बस एक आवाज़ की दूरी पर! बताइए, मैं आपकी क्या मदद कर सकता हूँ?",
                 spokenLanguage = AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                suggestions = listOf("कैसी हो?", "गाना बजाओ", "समय बताओ")
+                suggestions = listOf("आप कैसे हैं?", "गाना बजाओ", "समय बताओ")
             )
         }
 
@@ -720,16 +990,16 @@ object LocalCommandRouter {
             )
         if (isLetsChat) {
             return AliBrainResult(
-                replyText = "बिल्कुल $bossLabel! मैं यहीं आपके पास हूँ — आप दिल खोलकर बात कीजिए। बताइए आज दिन कैसा रहा, या कुछ मज़ेदार सुनाऊँ?",
+                replyText = "जी बिल्कुल, मैं यहीं हूँ — आप आराम से दिल खोलकर बात कीजिए। बताइए आज किस बारे में बात करें या क्या मज़ेदार सुनाऊँ?",
                 spokenLanguage = AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                suggestions = listOf("चुटकुला सुनाओ", "शायरी सुनाओ", "गाना बजाओ")
+                suggestions = listOf("एक कहानी सुनाओ", "चुटकुला सुनाओ", "गाना बजाओ")
             )
         }
 
         if (normalized.contains("खाना खाया") || normalized.contains("खाना खा लिया") || normalized.contains("khana khaya")) {
             return AliBrainResult(
-                replyText = "मैं तो आपकी प्यारी बातों से ही खुश हो जाती हूँ $bossLabel! आपने समय पर खाना खाया या नहीं?",
+                replyText = "पूछने के लिए धन्यवाद $bossLabel! मैं तो आपकी मदद के लिए हमेशा तैयार हूँ — आपने समय पर खाना खाया या नहीं?",
                 spokenLanguage = AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("हाँ खा लिया", "गाना बजाओ", "ताज़ा न्यूज़ सुनाओ")
@@ -738,10 +1008,10 @@ object LocalCommandRouter {
 
         if (lower in setOf("ही लिया", "हे लिया", "हाय लिया", "लिया", "hi lia", "hey lia", "hello lia")) {
             return AliBrainResult(
-                replyText = "जी $bossLabel! मैं बिल्कुल यहीं हूँ — बताइए, कैसे हैं आप?",
+                replyText = "जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?",
                 spokenLanguage = AssistantLanguage.HINDI,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                suggestions = listOf("कैसी हो?", "तुम क्या कर रही हो?", "गाना बजाओ")
+                suggestions = listOf("आप कैसे हैं?", "मुझे एक बात पूछनी है", "गाना बजाओ")
             )
         }
 
@@ -758,21 +1028,18 @@ object LocalCommandRouter {
         isDeviceLocked: Boolean,
         ownerName: String = ""
     ): AliBrainResult? {
-        // 1. Wake / Greetings / Warm Companion Small Talk
-        routeCompanionSmallTalk(lower, ownerName)?.let { return it }
+        // 1. Polite Conversation Basics, Greetings & Warm Small Talk
+        routePoliteConversationBasics(clean, lower, lang, ownerName)?.let { return it }
+        routeCompanionSmallTalk(lower, lang, ownerName)?.let { return it }
 
         if (lower in setOf(
-                "hey ali", "hi ali", "ok ali", "hello ali",
-                "हे अली", "हाय अली", "ओके अली", "नमस्ते", "namaste", "hi", "hello", "हेलो", "हाय",
-                "सलाम", "salam", "अस्सलाम वालेकुम", "सुनो", "बोलो", "सुनाओ", "ठीक है", "अच्छा",
-                "ali", "अली", "ओ अली", "अरे अली", "अली भाई", "टेस्ट", "test",
-                "hey leon", "hi leon", "ok leon", "hello leon", "leon", "लियोन", "हे लियोन",
+                "hi", "hello", "सलाम", "salam", "अस्सलाम वालेकुम", "बोलो", "सुनाओ", "टेस्ट", "test",
                 "السلام علیکم", "سلام", "ہائے علی", "ہیلو علی", "آداب",
                 "নমস্কার", "হ্যালো", "সালাম", "হাই আলি", "হাই আলী", "হ্যালো আলি"
             )
         ) {
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
-            val isExplicitEnglishGreeting = lower in setOf("hi", "hello", "hey leon", "hi leon", "ok leon", "hello leon", "leon", "test")
+            val isExplicitEnglishGreeting = lower in setOf("hi", "hello", "test")
             val spokenLang = when {
                 lower == "السلام علیکم" || lower == "سلام" || lower == "آداب" -> AssistantLanguage.URDU
                 lower == "নমস্কার" || lower == "হ্যালো" || lower == "সালাম" || lower == "হাই আলি" || lower == "হাই আলী" || lower == "হ্যালো আলি" -> AssistantLanguage.BENGALI
@@ -784,26 +1051,26 @@ object LocalCommandRouter {
             val reply = when {
                 lower == "السلام علیکم" || lower == "سلام" || lower == "سलाम" || lower == "सलाम" || lower == "salam" || lower.contains("अस्सलाम") ->
                     if (spokenLang == AssistantLanguage.URDU) {
-                        "وعلیکم السلام ${ownerName.ifBlank { "باس" }}! میں بالکل ٹھیک ہوں، بتائیے میں آپ کی کیا مدد کر سکتی ہوں؟"
+                        "وعلیکم السلام ${ownerName.ifBlank { "باس" }}! میں بالکل ٹھیک ہوں، بتائیے میں آپ کی کیا مدد کر سکتا ہوں؟"
                     } else {
-                        "वालेकुम अस्सलाम $bossLabel! मैं बिल्कुल ठीक हूँ, आप बताइए?"
+                        "वालेकुम अस्सलाम $bossLabel! मैं बिल्कुल ठीक हूँ, आप बताइए मैं आपकी क्या मदद कर सकता हूँ?"
                     }
                 spokenLang == AssistantLanguage.ENGLISH ->
                     if (ownerName.isNotBlank()) "Hello $ownerName! How can I help you today?"
                     else "Hello! I'm Ali AI. How can I help you today?"
                 spokenLang == AssistantLanguage.HINGLISH ->
-                    "Hey ${ownerName.ifBlank { "Boss" }}! Bataiye, main aapki kya help kar sakti hoon?"
+                    "Ji namaste! Bataiye, main aapki kya madad kar sakta hoon?"
                 spokenLang == AssistantLanguage.URDU ->
-                    "جی ${ownerName.ifBlank { "باس" }}! بتائیے، میں آپ کی کیا مدد کر سکتی ہوں؟"
+                    "جی ${ownerName.ifBlank { "باس" }}! بتائیے، میں آپ کی کیا مدد کر سکتا ہوں؟"
                 spokenLang == AssistantLanguage.BENGALI ->
                     "হ্যাঁ ${ownerName.ifBlank { "বস" }}! বলুন, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
-                else -> "जी $bossLabel! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+                else -> "जी नमस्ते! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
             }
             return AliBrainResult(
                 replyText = reply,
                 spokenLanguage = spokenLang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
-                suggestions = listOf("कैसी हो?", "तुम क्या कर रही हो?", "गाना बजाओ")
+                suggestions = listOf("आप कैसे हैं?", "मुझे एक बात पूछनी है", "गाना बजाओ")
             )
         }
 

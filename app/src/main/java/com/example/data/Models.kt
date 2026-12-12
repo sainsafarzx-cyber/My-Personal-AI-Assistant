@@ -49,7 +49,7 @@ enum class AssistantLanguage(
 
     companion object {
         private val HINDI_ROMAN_MARKERS = Regex(
-            pattern = "\\b(?:kya|kaise|kaisi|kaisa|karo|karna|kardo|batao|bataiye|sunao|chalu|band|mera|meri|mere|tum|tumko|tumhe|aap|aapko|hai|hain|hoon|hu|nahi|haan|han|gaana|gana|naam|yaad|samay|kitna|kitne|kahan|kaha|kaun|kyun|kyu|bhai|yaar|achha|accha|theek|shukriya|dhanyawad|namaste|salam|kholo|bajao|lagao|bhejo|ruk|ruko|bolo|suno|samjhao)\\b",
+            pattern = "\\b(?:kya|kaise|kaisi|kaisa|karo|karna|kardo|batao|bataiye|sunao|chalu|band|mera|meri|mere|tum|tumko|tumhe|aap|aapko|hai|hain|hoon|hu|nahi|haan|han|gaana|gana|naam|yaad|samay|kitna|kitne|kahan|kaha|kaun|kyun|kyu|bhai|yaar|achha|accha|theek|thik|shukriya|dhanyawad|namaste|salam|kholo|bajao|lagao|bhejo|ruk|ruko|bolo|suno|suniye|samjhao|samajh|puchni|puchhni|puchna|pasand|madad|kahani)\\b",
             option = RegexOption.IGNORE_CASE
         )
 

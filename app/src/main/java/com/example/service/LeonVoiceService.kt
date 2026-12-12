@@ -469,7 +469,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     VoiceServiceBridge.setOrbState(
                         if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                     )
-                    scheduleListen(delayMs = 250L)
+                    if (!VoiceServiceBridge.foregroundMicActive.value) {
+                        scheduleListen(delayMs = 120L)
+                    }
                 } else if (!shouldStaySticky()) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -511,7 +513,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 VoiceServiceBridge.setOrbState(
                     if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                 )
-                scheduleListen(delayMs = 200L)
+                if (!VoiceServiceBridge.foregroundMicActive.value) {
+                    scheduleListen(delayMs = 120L)
+                }
             }
 
             ACTION_SET_LOCK_SCREEN_MODE -> {
@@ -596,7 +600,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
 
             ACTION_PAUSE_LISTENING -> {
                 cancelListenTimers()
-                stopRecognizerInternal()
+                stopRecognizerInternal(silentOwnerOnly = "service")
                 if (!VoiceServiceBridge.continuousConversationActive.value) {
                     awaitingActiveCommand = false
                 }
@@ -682,13 +686,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun isNetworkConnectedFast(): Boolean {
-        return runCatching {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching false
-            val network = cm.activeNetwork ?: return@runCatching false
-            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        }.getOrDefault(false)
+        return SilentVoiceCaptureEngine.isNetworkConnected(applicationContext)
     }
 
     @SuppressLint("WakelockTimeout")
@@ -887,19 +885,29 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             var detectedSpeech = false
             var recorderInitOk = false
             try {
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf
-                )
+                recorder = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                    ?: AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
                 if (recorder.state == AudioRecord.STATE_INITIALIZED) {
                     recorderInitOk = true
                     recorder.startRecording()
-                    val frame = ShortArray(800)
+                    val frame = ShortArray(640)
                     var warmupFrames = 0
-                    var noiseFloorRms = 600.0
+                    var calibratedFloor = false
+                    var noiseFloorRms = 140.0
                     var consecutiveHotFrames = 0
                     while (isActive && alwaysReadyMode) {
                         if (VoiceServiceBridge.foregroundMicActive.value ||
@@ -912,8 +920,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
-                            // Skip mic startup click/pop frames
-                            if (warmupFrames < 4) {
+                            // Skip brief mic startup click frame
+                            if (warmupFrames < 1) {
                                 warmupFrames++
                                 continue
                             }
@@ -923,19 +931,23 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                                 sumSq += s * s
                             }
                             val rms = sqrt(sumSq / read)
-                            val threshold = maxOf(1650.0, noiseFloorRms * 2.5)
+                            if (!calibratedFloor) {
+                                calibratedFloor = true
+                                noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                            }
+                            val threshold = maxOf(260.0, noiseFloorRms * 1.85)
                             if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (consecutiveHotFrames >= 4) {
+                                if (rms > threshold * 1.15 || consecutiveHotFrames >= 2) {
                                     detectedSpeech = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
-                                noiseFloorRms = (noiseFloorRms * 0.90) + (rms * 0.10)
+                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
                             }
                         } else {
-                            delay(80L)
+                            delay(50L)
                         }
                     }
                 }
@@ -1002,20 +1014,21 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        // In 24/7 idle or continuous follow-up mode, wait silently via AudioRecord VAD so SpeechRecognizer never beeps ("tuk-tuk") in a loop!
-        val shouldUseSilentVad = alwaysReadyMode && !bypassVadOnce
+        val preferOffline = useOfflineRecognizerNext || !isNetworkConnectedFast()
+        useOfflineRecognizerNext = false
+
+        // Offline path uses lightweight silent AudioRecord VAD first so Google SpeechRecognizer never chimes in an idle loop.
+        // Online path opens a SINGLE seamless AudioRecord inside SilentVoiceCaptureEngine with 600ms pre-roll (zero dropped first words!).
+        val shouldUseOfflineVadFirst = alwaysReadyMode && !bypassVadOnce && preferOffline
         val wasPrewarmedFromVad = bypassVadOnce
         bypassVadOnce = false
-        if (shouldUseSilentVad) {
+        if (shouldUseOfflineVadFirst) {
             startSilentVoiceActivityWait()
             return
         }
 
-        val preferOffline = useOfflineRecognizerNext || !isNetworkConnectedFast()
-        useOfflineRecognizerNext = false
-
         if (!preferOffline && SilentVoiceCaptureEngine.isNetworkConnected(applicationContext)) {
-            stopRecognizerInternal()
+            stopRecognizerInternal(silentOwnerOnly = "service")
             if (awaitingActiveCommand) {
                 LeonMusicEngine.setDucked(true)
             }
@@ -1023,10 +1036,14 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 context = applicationContext,
                 preferredLocaleTag = currentLanguage.localeTag,
                 prewarmedSpeechDetected = wasPrewarmedFromVad,
+                continuousWait = alwaysReadyMode && !wasPrewarmedFromVad,
+                ownerTag = "service",
                 onReady = {
                     isListening = true
                     mainHandler.removeCallbacks(listenWatchdogRunnable)
-                    mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                    if (!alwaysReadyMode) {
+                        mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
+                    }
                     VoiceServiceBridge.setOrbState(
                         if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING
                         else VoiceOrbState.WAKE_LISTENING
@@ -1065,7 +1082,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                             VoiceServiceBridge.setOrbState(
                                 if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                             )
-                            scheduleListen(400L)
+                            scheduleListen(80L)
                         }
                     } else {
                         awaitingActiveCommand = false
@@ -1346,14 +1363,22 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         }
 
         val wakeMatch = WAKE_WORD_REGEX.find(spoken)
-        if (!awaitingActiveCommand && alwaysReadyMode) {
+        val isStandaloneAttentionGreeting = lower in setOf(
+            "हेलो", "हेल्लो", "नमस्ते", "नमस्कार", "सुनिए", "सुनिए जी", "सुनो",
+            "namaste", "suniye"
+        )
+        val isActiveListeningTurn = awaitingActiveCommand || VoiceServiceBridge.continuousConversationActive.value
+        if (!isActiveListeningTurn && alwaysReadyMode) {
             if (wakeMatch != null) {
                 LeonRuntimePrefs.setContinuousModeActive(applicationContext, true)
                 VoiceServiceBridge.setContinuousConversationActive(true)
                 awaitingActiveCommand = true
                 val remainder = WAKE_WORD_REGEX.replaceFirst(spoken, "")
                     .trim(' ', ',', '.', '!', '?', '।', ':')
-                if (remainder.length > 2) {
+                if (lower in setOf("अली", "ali", "अली जी", "ali ji", "ओ अली", "अरे अली")) {
+                    VoiceServiceBridge.emitEvent(VoiceServiceEvent.WakeWordDetected)
+                    speakText("जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?", AssistantLanguage.HINDI)
+                } else if (remainder.length > 2) {
                     dispatchCommand(remainder)
                 } else {
                     VoiceServiceBridge.emitEvent(VoiceServiceEvent.WakeWordDetected)
@@ -1369,6 +1394,11 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         }
                     }
                 }
+            } else if (isStandaloneAttentionGreeting) {
+                LeonRuntimePrefs.setContinuousModeActive(applicationContext, true)
+                VoiceServiceBridge.setContinuousConversationActive(true)
+                awaitingActiveCommand = true
+                dispatchCommand(spoken)
             } else {
                 scheduleListen(450L)
             }
@@ -1952,7 +1982,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 VoiceServiceBridge.setOrbState(
                     if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                 )
-                scheduleListen(350L)
+                scheduleListen(120L)
             }
         } else {
             if (!LeonMusicEngine.isPlaying() && backgroundTimerJob?.isActive != true) {
@@ -2027,10 +2057,10 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
-    private fun stopRecognizerInternal() {
+    private fun stopRecognizerInternal(silentOwnerOnly: String? = null) {
         mainHandler.removeCallbacks(listenWatchdogRunnable)
         stopSilentVad()
-        SilentVoiceCaptureEngine.cancel()
+        SilentVoiceCaptureEngine.cancel(silentOwnerOnly)
         if (speechRecognizer != null) {
             SilentSpeechAudioGate.suppressMicStopBeep(applicationContext)
         }

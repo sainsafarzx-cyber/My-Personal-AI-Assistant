@@ -1999,5 +1999,83 @@ class ExampleRobolectricTest {
             )
         }
     }
+
+    @Test
+    fun `silent voice capture adaptive thresholds detect soft first speech reliably`() {
+        val (quietTrigger, quietSustain) =
+            com.example.audio.SilentVoiceCaptureEngine.computeAdaptiveThresholds(90.0)
+        // Normal conversational speech at arm's length (~300-500 RMS) must trigger on the first speak
+        assertTrue(quietTrigger <= 300.0)
+        assertTrue(quietSustain <= 220.0)
+        assertTrue(320.0 > quietTrigger)
+
+        val (noisyTrigger, noisySustain) =
+            com.example.audio.SilentVoiceCaptureEngine.computeAdaptiveThresholds(500.0)
+        // Scales proportionally in noisy rooms without dropping sustain margin
+        assertTrue(noisyTrigger > noisySustain)
+        assertEquals(925.0, noisyTrigger, 1.0)
+        assertEquals(725.0, noisySustain, 1.0)
+    }
+
+    @Test
+    fun `polite conversational starters, feedback, and language matching respond naturally`() {
+        val telemetry = DeviceTelemetry(batteryPercent = 85, internetConnected = true)
+        val brain = AliAiBrain()
+
+        fun ask(prompt: String, defaultLang: AssistantLanguage = AssistantLanguage.HINDI) =
+            LocalCommandRouter.tryFastPath(
+                rawPrompt = prompt,
+                defaultLanguage = defaultLang,
+                telemetry = telemetry,
+                notifications = emptyList(),
+                tasks = emptyList(),
+                isDeviceLocked = false,
+                ownerName = "राहुल"
+            )
+
+        assertEquals("जी नमस्ते! बताइए, मैं आपकी क्या मदद कर सकता हूँ?", ask("हेलो")?.replyText)
+        assertEquals("जी बिल्कुल, बताइए, मैं आपकी क्या मदद कर सकता हूँ?", ask("नमस्ते")?.replyText)
+        assertEquals("जी बिल्कुल, बताइए, मैं आपकी क्या मदद कर सकता हूँ?", ask("सुनिए")?.replyText)
+        assertEquals("जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?", ask("अली")?.replyText)
+        assertEquals("जी बिल्कुल, पूछिए।", ask("मुझे एक बात पूछनी है")?.replyText)
+        assertEquals("मैं बिल्कुल ठीक हूँ। आप बताइए, मैं आपकी क्या मदद कर सकता हूँ?", ask("आप कैसे हैं?")?.replyText)
+        assertEquals("आपका स्वागत है! कोई और मदद चाहिए तो बताइए।", ask("धन्यवाद")?.replyText)
+        assertEquals("ठीक है, बताइए इसमें क्या बदलाव करना है?", ask("मुझे यह पसंद नहीं आया")?.replyText)
+        assertEquals("जी ठीक है!", ask("अच्छा ठीक है")?.replyText)
+
+        // Single-word polite Hindi phrases are never rejected as unclear speech fragments
+        listOf("सुनिए", "अली", "हेलो", "नमस्ते", "धन्यवाद", "अच्छा", "ठीक").forEach { token ->
+            assertFalse("Token '$token' should be valid", LocalCommandRouter.isUnclearOrFragmentPrompt(token))
+        }
+
+        // Hinglish & English responses match user's language and style
+        val hinglishThanks = ask("dhanyawad", defaultLang = AssistantLanguage.HINGLISH)
+        assertEquals(AssistantLanguage.HINGLISH, hinglishThanks?.spokenLanguage)
+        assertTrue(hinglishThanks!!.replyText.contains("Aapka swagat hai"))
+
+        val englishThanks = ask("thank you", defaultLang = AssistantLanguage.HINDI)
+        assertEquals(AssistantLanguage.ENGLISH, englishThanks?.spokenLanguage)
+        assertTrue(englishThanks!!.replyText.contains("welcome", ignoreCase = true))
+
+        // Open-ended stories, jokes, meanings, and "didn't understand" stay un-hijacked on fastPath
+        // so Cloud AI can use conversation history; offline fallback handles them politely too
+        assertNull(ask("कोई मजेदार कहानी सुनाओ"))
+        assertNull(ask("लोकतंत्र का मतलब उदाहरण के साथ बताओ"))
+        assertNull(ask("मुझे समझ नहीं आया"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("कोई मजेदार कहानी सुनाओ"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("लोकतंत्र का मतलब उदाहरण के साथ बताओ"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("मुझे समझ नहीं आया"))
+
+        val offlineClarify = LocalCommandRouter.tryFallback(
+            rawPrompt = "मैं समझ नहीं पाया",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertTrue(offlineClarify!!.replyText.startsWith("कोई बात नहीं, मैं आपको आसान भाषा में समझाता हूँ।"))
+    }
 }
+
 

@@ -45,14 +45,14 @@ import kotlin.math.sqrt
 private const val TAG = "SilentVoiceCapture"
 private const val SAMPLE_RATE_HZ = 16_000
 private const val FRAME_SAMPLES = 640 // 40ms @ 16kHz
-private const val PRE_ROLL_FRAMES = 5 // 200ms pre-roll before trigger
-private const val WARMUP_FRAMES = 1 // 40ms mic startup settle for instant pickup
-private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 4_800L
-private const val TRAILING_SILENCE_STOP_MS = 460L
+private const val PRE_ROLL_FRAMES = 15 // 600ms pre-roll so zero initial syllable is ever lost
+private const val WARMUP_FRAMES = 1 // 40ms mic startup click skip
+private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 5_500L
+private const val TRAILING_SILENCE_STOP_MS = 380L
 private const val MAX_UTTERANCE_MS = 18_000L
-private const val MIN_SPEECH_DURATION_MS = 160L
-private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 7_500L
-private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 12_000L
+private const val MIN_SPEECH_DURATION_MS = 140L
+private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 6_500L
+private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 11_000L
 
 /**
  * 100% silent voice capture & transcription engine using raw AudioRecord + Firebase AI Logic
@@ -72,6 +72,9 @@ object SilentVoiceCaptureEngine {
 
     @Volatile
     private var activeJob: Job? = null
+
+    @Volatile
+    private var activeOwnerTag: String = ""
 
     @Volatile
     private var manualStopFlag: AtomicBoolean? = null
@@ -122,6 +125,8 @@ object SilentVoiceCaptureEngine {
         context: Context,
         preferredLocaleTag: String,
         prewarmedSpeechDetected: Boolean = false,
+        continuousWait: Boolean = false,
+        ownerTag: String = "foreground",
         onReady: () -> Unit,
         onSpeechStarted: () -> Unit = {},
         onSpeechEnded: () -> Unit = {},
@@ -137,6 +142,7 @@ object SilentVoiceCaptureEngine {
 
         val sessionId = sessionCounter.incrementAndGet()
         activeJob?.cancel()
+        activeOwnerTag = ownerTag
         val stopRequested = AtomicBoolean(false)
         manualStopFlag = stopRequested
         _isCapturing.value = true
@@ -181,7 +187,8 @@ object SilentVoiceCaptureEngine {
                 val speechOut = ByteArrayOutputStream(SAMPLE_RATE_HZ * 2 * 4)
 
                 var warmupCount = 0
-                var noiseFloorRms = 480.0
+                var calibratedFloor = false
+                var noiseFloorRms = 140.0
                 var speechDetected = prewarmedSpeechDetected
                 var speechStartedNotified = false
                 var hotFrameCount = 0
@@ -212,9 +219,12 @@ object SilentVoiceCaptureEngine {
 
                     val frameBytes = shortsToLittleEndianBytes(frame, read)
                     val rms = computeRms(frame, read)
+                    if (!calibratedFloor) {
+                        calibratedFloor = true
+                        noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                    }
                     val frameMs = (read * 1000L) / SAMPLE_RATE_HZ
-                    val triggerThreshold = maxOf(880.0, noiseFloorRms * 2.05)
-                    val sustainThreshold = maxOf(700.0, noiseFloorRms * 1.60)
+                    val (triggerThreshold, sustainThreshold) = computeAdaptiveThresholds(noiseFloorRms)
 
                     if (!speechDetected) {
                         if (preRoll.size >= PRE_ROLL_FRAMES) {
@@ -224,7 +234,7 @@ object SilentVoiceCaptureEngine {
 
                         if (rms > triggerThreshold) {
                             hotFrameCount++
-                            if (rms > triggerThreshold * 1.35 || hotFrameCount >= 2) {
+                            if (rms > triggerThreshold * 1.15 || hotFrameCount >= 2) {
                                 speechDetected = true
                                 speechTriggerMs = now
                                 silentTrailingMs = 0L
@@ -242,8 +252,9 @@ object SilentVoiceCaptureEngine {
                             }
                         } else {
                             hotFrameCount = 0
-                            noiseFloorRms = (noiseFloorRms * 0.90) + (rms * 0.10)
-                            if (stopRequested.get() || (now - startMs >= INITIAL_NO_SPEECH_TIMEOUT_MS)) {
+                            noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
+                            val timedOut = !continuousWait && (now - startMs >= INITIAL_NO_SPEECH_TIMEOUT_MS)
+                            if (stopRequested.get() || timedOut) {
                                 break
                             }
                         }
@@ -343,9 +354,13 @@ object SilentVoiceCaptureEngine {
         manualStopFlag?.set(true)
     }
 
-    /** Aborts any active silent capture session without emitting results or fallback. */
-    fun cancel() {
+    /** Aborts any active silent capture session (or only a specific [ownerTag] session if provided). */
+    fun cancel(ownerTag: String? = null) {
+        if (ownerTag != null && activeOwnerTag != ownerTag) {
+            return
+        }
         sessionCounter.incrementAndGet()
+        activeOwnerTag = ""
         manualStopFlag = null
         activeJob?.cancel()
         activeJob = null
@@ -361,8 +376,8 @@ object SilentVoiceCaptureEngine {
         ).coerceAtLeast(FRAME_SAMPLES * 4)
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
         )
         for (src in sources) {
             val candidate = runCatching {
@@ -520,6 +535,12 @@ object SilentVoiceCaptureEngine {
             out[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
         }
         return out
+    }
+
+    internal fun computeAdaptiveThresholds(noiseFloorRms: Double): Pair<Double, Double> {
+        val trigger = maxOf(260.0, noiseFloorRms * 1.85)
+        val sustain = maxOf(190.0, noiseFloorRms * 1.45)
+        return trigger to sustain
     }
 
     private fun computeRms(samples: ShortArray, count: Int): Double {

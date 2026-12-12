@@ -421,7 +421,11 @@ fun HudDashboardScreen(
         }
     }
 
-    fun startRecognizerSession(preferOffline: Boolean, prewarmedSpeechDetected: Boolean = false) {
+    fun startRecognizerSession(
+        preferOffline: Boolean,
+        prewarmedSpeechDetected: Boolean = false,
+        continuousWait: Boolean = false
+    ) {
         SilentVoiceCaptureEngine.cancel()
         isSilentCaptureActive = false
         destroyFgRecognizer(false)
@@ -437,6 +441,7 @@ fun HudDashboardScreen(
                 context = context,
                 preferredLocaleTag = latestPreferredLocaleTag,
                 prewarmedSpeechDetected = prewarmedSpeechDetected,
+                continuousWait = continuousWait,
                 onReady = {
                     isFgListening = true
                     consecutiveRecErrors = 0
@@ -522,8 +527,8 @@ fun HudDashboardScreen(
             return@LaunchedEffect
         }
 
-        // Let speaker output settle briefly so ALI never triggers itself from echo
-        delay(180L)
+        // Short echo settle, then directly capture via single seamless AudioRecord (no mic reopen gap!)
+        delay(120L)
         if (!isActive ||
             !latestContinuousActive ||
             latestAlwaysReadyRunning ||
@@ -536,6 +541,10 @@ fun HudDashboardScreen(
         }
 
         viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, "")
+        if (latestInternetConnected) {
+            startRecognizerSession(preferOffline = false, continuousWait = true)
+            return@LaunchedEffect
+        }
 
         val vadResult = withContext(Dispatchers.IO) {
             val sampleRate = 16_000
@@ -550,19 +559,29 @@ fun HudDashboardScreen(
             var speechDetected = false
             try {
                 @Suppress("MissingPermission")
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf
-                )
+                recorder = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                    ?: AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
                 if (recorder.state == AudioRecord.STATE_INITIALIZED) {
                     initOk = true
                     recorder.startRecording()
-                    val frame = ShortArray(800)
+                    val frame = ShortArray(640)
                     var warmupFrames = 0
-                    var noiseFloorRms = 550.0
+                    var calibratedFloor = false
+                    var noiseFloorRms = 140.0
                     var consecutiveHotFrames = 0
                     while (isActive && latestContinuousActive) {
                         if (latestAlwaysReadyRunning ||
@@ -575,8 +594,7 @@ fun HudDashboardScreen(
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
-                            // Ignore brief mic open click frames
-                            if (warmupFrames < 2) {
+                            if (warmupFrames < 1) {
                                 warmupFrames++
                                 continue
                             }
@@ -586,19 +604,23 @@ fun HudDashboardScreen(
                                 sumSq += s * s
                             }
                             val rms = sqrt(sumSq / read)
-                            val threshold = maxOf(1100.0, noiseFloorRms * 1.95)
+                            if (!calibratedFloor) {
+                                calibratedFloor = true
+                                noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                            }
+                            val threshold = maxOf(260.0, noiseFloorRms * 1.85)
                             if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (consecutiveHotFrames >= 2 || rms > threshold * 1.35) {
+                                if (rms > threshold * 1.15 || consecutiveHotFrames >= 2) {
                                     speechDetected = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
-                                noiseFloorRms = (noiseFloorRms * 0.90) + (rms * 0.10)
+                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
                             }
                         } else {
-                            delay(60L)
+                            delay(50L)
                         }
                     }
                 }
@@ -623,7 +645,7 @@ fun HudDashboardScreen(
             !latestIsFgListening &&
             latestPendingConfirmation == null
         ) {
-            startRecognizerSession(preferOffline = !latestInternetConnected, prewarmedSpeechDetected = true)
+            startRecognizerSession(preferOffline = true, prewarmedSpeechDetected = true)
         } else if (isActive && !recorderInitOk && latestContinuousActive && !latestAlwaysReadyRunning) {
             viewModel.setContinuousConversationActive(false)
             viewModel.reportError("कंटीन्यूअस माइक शुरू नहीं हो सका — दुबारा Voice Orb दबाएं।")
@@ -638,8 +660,9 @@ fun HudDashboardScreen(
         val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (micGranted) {
-            viewModel.startPersistentVoiceConversation()
+            viewModel.prepareForegroundMicCapture()
             startVoiceCapture()
+            viewModel.startPersistentVoiceConversation()
         } else {
             viewModel.reportError("वॉइस चलाने के लिए कम से कम Microphone परमिशन देना ज़रूरी है।")
         }
@@ -726,8 +749,9 @@ fun HudDashboardScreen(
                 )
             } else {
                 showActiveReply = true
-                viewModel.startPersistentVoiceConversation()
+                viewModel.prepareForegroundMicCapture()
                 startVoiceCapture()
+                viewModel.startPersistentVoiceConversation()
             }
         }
     }
@@ -1458,128 +1482,64 @@ private fun LeonOrbHeader(
             modifier = modifier.fillMaxSize()
         ) {
             val tightHeight = maxHeight < 290.dp
-            val orbDiameter = if (tightHeight) 82.dp else 112.dp
-            val waveHeight = if (tightHeight) 140.dp else 210.dp
+            val orbDiameter = if (tightHeight) 82.dp else 108.dp
+            val artRegionHeight = (maxHeight - if (tightHeight) 84.dp else 112.dp).coerceAtLeast(120.dp)
 
-            // Hero Cosmic Aurora Profile Artwork blended seamlessly into dark obsidian backdrop
+            // Full 9:16 crimson-obsidian hero backdrop that preserves 100% of the uncropped 16:9 artwork
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(maxHeight - if (tightHeight) 42.dp else 56.dp)
+                    .height(maxHeight - if (tightHeight) 36.dp else 48.dp)
                     .align(Alignment.TopCenter)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFF160408),
+                                Color(0xFF0A0306),
+                                Color(0xFF070514)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xFFEF4444).copy(alpha = 0.28f),
+                                Color(0xFF7F1D1D).copy(alpha = 0.14f),
+                                Color.Transparent
+                            )
+                        ),
+                        shape = RoundedCornerShape(24.dp)
+                    )
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_ali_aurora_clean),
-                    contentDescription = "ALI AI Cosmic Aurora Profile Background",
-                    contentScale = ContentScale.Crop,
+                    painter = painterResource(id = R.drawable.img_ali_profile_exact),
+                    contentDescription = "ALI AI Custom Profile Scene",
+                    contentScale = ContentScale.Fit,
                     alignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(artRegionHeight)
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (tightHeight) 2.dp else 6.dp)
                 )
 
-                // Soft dark edge fade + flowing luminous purple light waves
+                // Soft bottom feather so hero blends into the Voice Orb & dashboard dock without touching the artwork
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val bgDark = Color(0xFF070514)
-                            val topFade = Brush.verticalGradient(
+                        .fillMaxWidth()
+                        .height(if (tightHeight) 44.dp else 64.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
                                 colors = listOf(
-                                    bgDark.copy(alpha = 0.72f),
                                     Color.Transparent,
-                                    Color.Transparent,
-                                    bgDark.copy(alpha = 0.96f)
+                                    Color(0xFF070514).copy(alpha = 0.96f)
                                 )
                             )
-                            val leftFade = Brush.horizontalGradient(
-                                colors = listOf(bgDark.copy(alpha = 0.65f), Color.Transparent),
-                                startX = 0f,
-                                endX = size.width * 0.24f
-                            )
-                            val rightFade = Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, bgDark.copy(alpha = 0.65f)),
-                                startX = size.width * 0.76f,
-                                endX = size.width
-                            )
-
-                            val waveY = size.height * 0.74f
-                            val wavePath1 = Path().apply {
-                                moveTo(0f, waveY)
-                                cubicTo(
-                                    size.width * 0.26f, waveY - 56f,
-                                    size.width * 0.62f, waveY + 48f,
-                                    size.width, waveY - 24f
-                                )
-                                lineTo(size.width, size.height)
-                                lineTo(0f, size.height)
-                                close()
-                            }
-                            val wavePath2 = Path().apply {
-                                moveTo(0f, waveY + 18f)
-                                cubicTo(
-                                    size.width * 0.32f, waveY + 62f,
-                                    size.width * 0.70f, waveY - 46f,
-                                    size.width, waveY + 14f
-                                )
-                                lineTo(size.width, size.height)
-                                lineTo(0f, size.height)
-                                close()
-                            }
-                            val waveStroke1 = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-                            val waveStroke2 = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                            val waveFill = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0xFF8B5CF6).copy(alpha = 0.28f),
-                                    bgDark.copy(alpha = 0.96f)
-                                ),
-                                startY = waveY - 40f,
-                                endY = size.height
-                            )
-                            val waveGlowBrush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFF7C3AED).copy(alpha = 0.45f),
-                                    Color(0xFFC084FC).copy(alpha = 0.85f),
-                                    ArcCyan.copy(alpha = 0.55f),
-                                    Color(0xFF7C3AED).copy(alpha = 0.45f)
-                                )
-                            )
-                            onDrawBehind {
-                                drawRect(brush = topFade)
-                                drawRect(brush = leftFade)
-                                drawRect(brush = rightFade)
-                                drawPath(path = wavePath1, brush = waveFill)
-                                drawPath(path = wavePath1, brush = waveGlowBrush, style = waveStroke1)
-                                drawPath(path = wavePath2, brush = waveGlowBrush, style = waveStroke2)
-                            }
-                        }
+                        )
                 )
-
-                if (!tightHeight) {
-                    Text(
-                        text = "Hi,\nI'm ALI\n♡",
-                        fontFamily = CaveatScriptFont,
-                        fontSize = 19.sp,
-                        lineHeight = 22.sp,
-                        color = Color(0xFFF5F3FF).copy(alpha = 0.94f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(start = 10.dp, top = 24.dp)
-                            .rotate(-8f)
-                    )
-                    Text(
-                        text = "Always\nHere\nFor You\n♡",
-                        fontFamily = CaveatScriptFont,
-                        fontSize = 17.sp,
-                        lineHeight = 19.sp,
-                        color = Color(0xFFEDE9FE).copy(alpha = 0.90f),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = 10.dp, top = 16.dp)
-                            .rotate(8f)
-                    )
-                }
             }
 
             // Bottom-aligned Overlapping Circular Mic Talk Orb + "Tap to Talk" + Dotted Equalizer
