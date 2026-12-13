@@ -19,6 +19,7 @@ import com.example.ai.LocalCommandRouter
 import com.example.ai.PublicKnowledgeFallback
 import com.example.audio.HumanNeuralVoiceEngine
 import com.example.audio.LeonSpeaker
+import com.example.audio.SilentVoiceCaptureEngine
 import com.example.automation.LeonActionExecutor
 import com.example.core.LeonRuntimePrefs
 import com.example.data.ActionType
@@ -259,6 +260,7 @@ class LeonViewModel(
 
     init {
         LeonSpeaker.init(appContext)
+        HumanNeuralVoiceEngine.prewarmCommonPhrases(appContext)
         LeonSpeaker.setOnSpeechIdleListener {
             if (!VoiceServiceBridge.foregroundMicActive.value) {
                 LeonVoiceService.notifyProcessingComplete(appContext)
@@ -311,14 +313,7 @@ class LeonViewModel(
         viewModelScope.launch {
             VoiceServiceBridge.events.collect { event ->
                 when (event) {
-                    VoiceServiceEvent.WakeWordDetected -> {
-                        val owner = currentPreferences().ownerName.trim()
-                        _statusBanner.value = if (owner.isNotEmpty()) {
-                            "जी $owner बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
-                        } else {
-                            "जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
-                        }
-                    }
+                    VoiceServiceEvent.WakeWordDetected -> Unit
                     is VoiceServiceEvent.TranscriptCaptured -> {
                         submitPrompt(event.text, speakResponse = true)
                     }
@@ -391,6 +386,17 @@ class LeonViewModel(
                     VoiceServiceBridge.setOrbState(VoiceOrbState.IDLE)
                 }
             }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        VoiceServiceBridge.setForegroundUiActive(false)
+        SilentVoiceCaptureEngine.cancel("foreground")
+        VoiceServiceBridge.setForegroundMicActive(false)
+        if ((alwaysReadyRunning.value || LeonRuntimePrefs.isAlwaysReadyActive(appContext)) &&
+            LeonRuntimePrefs.hasMicPermission(appContext)
+        ) {
+            LeonVoiceService.ensureBackgroundListening(appContext)
         }
     }
 

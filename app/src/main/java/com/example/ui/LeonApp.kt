@@ -168,7 +168,7 @@ fun LeonAppNavigation() {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> VoiceServiceBridge.setForegroundUiActive(true)
-                Lifecycle.Event.ON_STOP -> VoiceServiceBridge.setForegroundUiActive(false)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                 else -> Unit
             }
         }
@@ -227,27 +227,45 @@ fun LeonAppNavigation() {
         val useRail = maxWidth >= 700.dp
         val isHud = currentRoute == ROUTE_HUD
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (isHud) {
-                            listOf(
-                                Color(0xFF060411),
-                                Color(0xFF0E0822),
-                                Color(0xFF070514)
+        if (isHud) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_ali_home_dragon_bg),
+                    contentDescription = "ALI AI Dragon Eye Lightning Scene",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF06020C).copy(alpha = 0.24f),
+                                    Color(0xFF070210).copy(alpha = 0.10f),
+                                    Color(0xFF080416).copy(alpha = 0.34f),
+                                    Color(0xFF050311).copy(alpha = 0.56f)
+                                )
                             )
-                        } else {
-                            listOf(
+                        )
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
                                 DeepObsidian,
                                 Color(0xFF100B26),
                                 DeepObsidian
                             )
-                        }
+                        )
                     )
-                )
-        )
+            )
+        }
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -471,9 +489,18 @@ private fun AliFloatingPillBottomBar(
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
-            color = Color(0xFF15122B).copy(alpha = 0.96f),
+            color = Color(0xFF0E091E).copy(alpha = 0.78f),
             shape = RoundedCornerShape(32.dp),
-            border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.30f)),
+            border = BorderStroke(
+                width = 1.2.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFFA855F7).copy(alpha = 0.58f),
+                        Color(0xFF6366F1).copy(alpha = 0.42f),
+                        Color(0xFFC084FC).copy(alpha = 0.58f)
+                    )
+                )
+            ),
             shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -514,68 +541,34 @@ private fun AliFloatingPillBottomBar(
             }
         }
 
-        // Elevated golden-rimmed glowing purple cosmic orb protruding above center
+        // Elevated fiery dragon-eye orb protruding above center
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = (-16).dp)
-                .size(72.dp)
+                .offset(y = (-14).dp)
+                .size(76.dp)
                 .background(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFF5A623).copy(alpha = 0.34f),
-                            NeuralViolet.copy(alpha = 0.24f),
+                            Color(0xFFFF6B00).copy(alpha = 0.34f),
+                            Color(0xFFDC2626).copy(alpha = 0.18f),
                             Color.Transparent
                         )
                     ),
                     shape = CircleShape
-                ),
+                )
+                .clip(CircleShape)
+                .clickable(onClick = onCenterOrbClick)
+                .semantics { contentDescription = "Talk to ALI AI Cosmic Core" }
+                .testTag("nav_center_orb"),
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                onClick = onCenterOrbClick,
-                shape = CircleShape,
-                color = Color(0xFF1D113D),
-                border = BorderStroke(
-                    width = 2.dp,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFFFDE68A),
-                            activeGold,
-                            Color(0xFFB45309)
-                        )
-                    )
-                ),
-                shadowElevation = 12.dp,
-                modifier = Modifier
-                    .size(62.dp)
-                    .semantics { contentDescription = "Talk to ALI AI Cosmic Core" }
-                    .testTag("nav_center_orb")
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_leon_neural_core),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFFE9D5FF).copy(alpha = 0.36f),
-                                        Color(0xFF7C3AED).copy(alpha = 0.22f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                    )
-                }
-            }
+            Image(
+                painter = painterResource(id = R.drawable.img_ali_fiery_eye_orb),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

@@ -844,11 +844,49 @@ object LocalCommandRouter {
             )
         }
 
-        // 8. "अच्छा ठीक है" -> "जी ठीक है!"
+        // 8. Standalone attentive cue "अच्छा" -> "जी, बताइए।"
+        if (lower in setOf("अच्छा", "अच्छा जी", "achha", "accha", "achha ji")) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "Yes, tell me."
+                AssistantLanguage.HINGLISH -> "Ji, bataiye."
+                AssistantLanguage.URDU -> "جی، بتائیے۔"
+                AssistantLanguage.BENGALI -> "হ্যাঁ, বলুন।"
+                AssistantLanguage.HINDI -> "जी, बताइए।"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("तुम मेरे लिए क्या-क्या कर सकती हो?", "ताज़ा न्यूज़ सुनाओ")
+            )
+        }
+
+        // 9. Follow-up conversational prompt "और कुछ" / "कुछ और"
         if (lower in setOf(
-                "अच्छा ठीक है", "ठीक है", "जी ठीक है", "ठीक है जी", "अच्छा जी", "अच्छा",
+                "और कुछ", "कुछ और", "कुछ और बोलो", "कुछ और बताओ",
+                "aur kuch", "kuch aur", "anything else"
+            )
+        ) {
+            val reply = when (lang) {
+                AssistantLanguage.ENGLISH -> "If there's anything else you'd like to ask, just let me know."
+                AssistantLanguage.HINGLISH -> "Kuch aur puchhna ho to bata sakte hain."
+                AssistantLanguage.URDU -> "کچھ اور پوچھنا ہو تو بتا سکتے ہیں۔"
+                AssistantLanguage.BENGALI -> "আর কিছু জানার থাকলে বলতে পারেন।"
+                AssistantLanguage.HINDI -> "कुछ और पूछना हो तो बता सकते हैं।"
+            }
+            return AliBrainResult(
+                replyText = reply,
+                spokenLanguage = lang,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("एक कहानी सुनाओ", "गाना बजाओ")
+            )
+        }
+
+        // 10. "अच्छा ठीक है" -> "जी ठीक है!"
+        if (lower in setOf(
+                "अच्छा ठीक है", "ठीक है", "जी ठीक है", "ठीक है जी",
                 "ओके ठीक है", "ok ठीक है", "achha theek hai", "accha thik hai",
-                "theek hai", "thik hai", "ji theek hai", "achha", "ok", "okay", "alright"
+                "theek hai", "thik hai", "ji theek hai", "ok", "okay", "alright"
             )
         ) {
             val reply = when (lang) {
@@ -917,6 +955,17 @@ object LocalCommandRouter {
                 spokenLanguage = lang,
                 actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
                 suggestions = listOf("मैं भी ठीक हूँ", "मुझे एक बात पूछनी है", "गाना बजाओ")
+            )
+        }
+
+        val isAbhiWhatDoing = Regex("^(?:अभी\\s+(?:तुम|आप)?\\s*क्या\\s+कर\\s+(?:रही|रहे)\\s+(?:हो|हैं)|(?:तुम|आप)\\s+अभी\\s+क्या\\s+कर\\s+(?:रही|रहे)\\s+(?:हो|हैं)|abhi\\s+(?:tum\\s+)?kya\\s+kar\\s+(?:rahi|rahe)\\s+ho)$")
+            .matches(lower.trim())
+        if (isAbhiWhatDoing) {
+            return AliBrainResult(
+                replyText = "मैं आपके सवालों के जवाब देने के लिए तैयार हूँ।",
+                spokenLanguage = AssistantLanguage.HINDI,
+                actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
+                suggestions = listOf("तुम मेरे लिए क्या-क्या कर सकती हो?", "ताज़ा न्यूज़ सुनाओ")
             )
         }
 
@@ -1087,25 +1136,50 @@ object LocalCommandRouter {
                 lower == "help" || lower == "मदद" || lower == "मदद करो" || lower == "हेल्प"
 
         if (asksIdentityOrCapabilities) {
+            val asksIdentity = lower.contains("तुम कौन") || lower.contains("आप कौन") ||
+                lower.contains("who are you") || lower.contains("तुम्हारा नाम") ||
+                lower.contains("आपका नाम") || lower.contains("what is your name") ||
+                lower.contains("what's your name") || lower.contains("तुम क्या हो") ||
+                lower.contains("आप क्या हैं") || ownerName.isNotBlank()
             val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
             val reply = when (lang) {
                 AssistantLanguage.ENGLISH -> {
-                    val ownerPart = if (ownerName.isNotBlank()) " Created for $ownerName." else ""
-                    "I am Ali AI (Leon AI)!$ownerPart I can answer your questions clearly, follow our conversation context, make phone calls, control flashlight/brightness/volume/Wi-Fi, play music, read live news, and save permanent memories."
+                    if (!asksIdentity) {
+                        "I can help you with lots of things, like opening apps, making calls and messages, setting alarms or timers, playing music, or searching the web."
+                    } else {
+                        val ownerPart = if (ownerName.isNotBlank()) " Created for $ownerName." else ""
+                        "I am ALI AI!$ownerPart I can answer your questions, open apps, make calls, play music, read news, and remember your notes."
+                    }
                 }
                 AssistantLanguage.HINGLISH -> {
-                    val ownerLine = if (ownerName.isNotBlank()) " Mere creator $ownerName ji hain." else ""
-                    "Hey ${ownerName.ifBlank { "Boss" }}, main Ali AI hoon!$ownerLine Main aapke sawalon ke jawab dene, calls lagane, torch/brightness/volume/Wi-Fi control karne, music chalane, news sunane aur baatein yaad rakhne ka kaam karti hoon."
+                    if (!asksIdentity) {
+                        "Main aapke liye kai kaam kar sakti hoon, jaise apps kholna, calls aur message karna, alarm ya timer set karna, music chalana, ya web search karna."
+                    } else {
+                        val ownerLine = if (ownerName.isNotBlank()) " Mere creator $ownerName ji hain." else ""
+                        "Hey ${ownerName.ifBlank { "Boss" }}, main ALI AI hoon!$ownerLine Main aapke sawalon ke jawab dene, apps kholne, calls lagane, music chalane aur baatein yaad rakhne mein aapki madad karti hoon."
+                    }
                 }
                 AssistantLanguage.URDU -> {
-                    "جی ${ownerName.ifBlank { "باس" }}، میں علی اے آئی ہوں! میں آپ کے سوالوں کے واضح جواب دینے، کال کرنے، ٹارچ/والیوم/وائی فائی کنٹرول کرنے، میوزک چلانے، تازہ خبریں سنانے اور آپ کی باتیں یاد رکھنے کا کام کرتی ہوں۔"
+                    if (!asksIdentity) {
+                        "میں آپ کے لیے کئی کام کر سکتی ہوں، جیسے ایپس کھولنا، کال اور میسج کرنا، الارم یا ٹائمر لگانا، یا پھر ویب سرچ کرنا۔"
+                    } else {
+                        "جی ${ownerName.ifBlank { "باس" }}، میں علی اے آئی ہوں! میں آپ کے سوالوں کے جواب دینے، کال کرنے، میوزک چلانے اور آپ کی باتیں یاد رکھنے میں مدد کرتی ہوں۔"
+                    }
                 }
                 AssistantLanguage.BENGALI -> {
-                    "হ্যাঁ ${ownerName.ifBlank { "বস" }}, আমি আলি এআই! আমি আপনার প্রশ্নের উত্তর দিতে, ফোন কল করতে, টর্চ/ব্রাইটনেস/ভলিউম/ওয়াই-ফাই নিয়ন্ত্রণ করতে, মিউজিক চালাতে, তাজা খবর শোনাতে এবং আপনার কথা মনে রাখতে পারি।"
+                    if (!asksIdentity) {
+                        "আমি আপনার জন্য অনেক কাজ করতে পারি, যেমন অ্যাপ খোলা, কল আর মেসেজ করা, অ্যালার্ম বা টাইমার সেট করা, অথবা ওয়েব সার্চ করা।"
+                    } else {
+                        "হ্যাঁ ${ownerName.ifBlank { "বস" }}, আমি আলি এআই! আমি আপনার প্রশ্নের উত্তর দিতে, কল করতে, মিউজিক চালাতে এবং আপনার কথা মনে রাখতে পারি।"
+                    }
                 }
                 AssistantLanguage.HINDI -> {
-                    val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
-                    "जी $bossLabel, मैं Leon AI (ALI AI) हूँ!$ownerLine मैं आपके सवालों का सटीक जवाब देने, किसी को फ़ोन कॉल लगाने, कॉल रिसीव असिस्टेंट चलाने, टॉर्च/ब्राइटनेस/वॉल्यूम/Wi-Fi कंट्रोल करने, ऐप्स व YouTube खोलने, म्यूजिक व टाइमर, ताज़ा न्यूज़, और आपकी बातें याद रखने का काम कर सकता हूँ।"
+                    if (!asksIdentity) {
+                        "मैं आपके लिए कई काम कर सकती हूँ — जैसे ऐप्स खोलना, कॉल्स और मैसेज करना, अलार्म या टाइमर सेट करना, या फिर वेब सर्च करना।"
+                    } else {
+                        val ownerLine = if (ownerName.isNotBlank()) " मेरे क्रिएटर $ownerName जी हैं।" else ""
+                        "जी $bossLabel, मैं ALI AI हूँ!$ownerLine मैं आपके लिए कई काम कर सकती हूँ — जैसे ऐप्स खोलना, कॉल्स और मैसेज करना, अलार्म या टाइमर सेट करना, या फिर वेब सर्च करना।"
+                    }
                 }
             }
             return AliBrainResult(

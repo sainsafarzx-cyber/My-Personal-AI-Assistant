@@ -159,10 +159,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `submitting Hey Ali renders default Hindi boss greeting`() {
+    fun `submitting Hey Ali hides message on home screen and renders it in Chat`() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("command_input").performTextInput("Hey Ali")
         composeRule.onNodeWithTag("send_command_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?")
+            .assertDoesNotExist()
+
+        composeRule.onNodeWithTag("nav_chat").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?")
                 .fetchSemanticsNodes()
@@ -2075,6 +2080,61 @@ class ExampleRobolectricTest {
             isDeviceLocked = false
         )
         assertTrue(offlineClarify!!.replyText.startsWith("कोई बात नहीं, मैं आपको आसान भाषा में समझाता हूँ।"))
+    }
+
+    @Test
+    fun `natural studio voice formatting and crisp video-style responses work accurately`() {
+        val telemetry = DeviceTelemetry(batteryPercent = 85, internetConnected = true)
+
+        val achha = LocalCommandRouter.tryFastPath(
+            rawPrompt = "अच्छा",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertEquals("जी, बताइए।", achha?.replyText)
+
+        val abhiKya = LocalCommandRouter.tryFastPath(
+            rawPrompt = "अभी तुम क्या कर रही हो?",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertEquals("मैं आपके सवालों के जवाब देने के लिए तैयार हूँ।", abhiKya?.replyText)
+
+        val capabilities = LocalCommandRouter.tryFastPath(
+            rawPrompt = "तुम मेरे लिए क्या-क्या कर सकती हो?",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertNotNull(capabilities)
+        assertTrue(capabilities!!.replyText.contains("मैं आपके लिए कई काम कर सकती हूँ"))
+        assertFalse(capabilities.replyText.contains("/"))
+
+        val aurKuch = LocalCommandRouter.tryFastPath(
+            rawPrompt = "और कुछ",
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false
+        )
+        assertEquals("कुछ और पूछना हो तो बता सकते हैं।", aurKuch?.replyText)
+
+        // Neural TTS delivery formatter replaces slashes between words with natural pauses while keeping URLs intact
+        val formatted = com.example.audio.HumanNeuralVoiceEngine.formatForNaturalDelivery(
+            "टॉर्च/ब्राइटनेस और https://example.com/a/b",
+            AssistantLanguage.HINDI
+        )
+        assertTrue(formatted.contains("टॉर्च, ब्राइटनेस"))
+        assertTrue(formatted.contains("https://example.com/a/b"))
     }
 }
 

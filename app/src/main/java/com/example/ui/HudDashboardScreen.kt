@@ -64,7 +64,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Psychology
@@ -106,16 +105,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -137,7 +134,6 @@ import com.example.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.LeonRuntimePrefs
 import com.example.data.AssistantLanguage
-import com.example.data.ConversationMessage
 import com.example.data.DeviceTelemetry
 import com.example.data.HumanReflectionBanner
 import com.example.data.MemoryProposal
@@ -179,16 +175,13 @@ fun HudDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
-    val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val alwaysReadyRunning by viewModel.alwaysReadyRunning.collectAsStateWithLifecycle()
     val continuousConversationActive by viewModel.continuousConversationActive.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
-    val streamingReplyText by viewModel.streamingReplyText.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val pendingMemoryProposal by viewModel.pendingMemoryProposal.collectAsStateWithLifecycle()
@@ -226,9 +219,19 @@ fun HudDashboardScreen(
         isFgListening = false
     }
 
+    val foregroundUiActive by com.example.service.VoiceServiceBridge.foregroundUiActive.collectAsStateWithLifecycle()
+
+    LaunchedEffect(foregroundUiActive) {
+        if (!foregroundUiActive) {
+            SilentVoiceCaptureEngine.cancel("foreground")
+            isSilentCaptureActive = false
+            destroyFgRecognizer(false)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            SilentVoiceCaptureEngine.cancel()
+            SilentVoiceCaptureEngine.cancel("foreground")
             isSilentCaptureActive = false
             destroyFgRecognizer(false)
             viewModel.finishForegroundMicCapture(capturedTranscript = false)
@@ -709,22 +712,6 @@ fun HudDashboardScreen(
         }
     }
 
-    val messages = (conversationsState as? UiState.Success)?.data ?: emptyList()
-    val latestModelMessage = messages.lastOrNull { it.role != "user" }
-    var showActiveReply by rememberSaveable { mutableStateOf(false) }
-    var dismissedReplyId by rememberSaveable { mutableStateOf<Long?>(null) }
-
-    LaunchedEffect(isThinking, latestModelMessage?.id) {
-        if (isThinking) {
-            showActiveReply = true
-        } else if (latestModelMessage != null &&
-            showActiveReply &&
-            dismissedReplyId == latestModelMessage.id
-        ) {
-            showActiveReply = false
-        }
-    }
-
     val startOrToggleVoiceOrb: () -> Unit = {
         if (continuousConversationActive || isFgListening) {
             SilentVoiceCaptureEngine.cancel()
@@ -748,7 +735,6 @@ fun HudDashboardScreen(
                     if (missingPerms.isNotEmpty()) missingPerms else arrayOf(Manifest.permission.RECORD_AUDIO)
                 )
             } else {
-                showActiveReply = true
                 viewModel.prepareForegroundMicCapture()
                 startVoiceCapture()
                 viewModel.startPersistentVoiceConversation()
@@ -835,9 +821,9 @@ fun HudDashboardScreen(
             ) {
                 Surface(
                     onClick = { showFeaturesSheet = true },
-                    color = Color(0xFF16132E).copy(alpha = 0.88f),
+                    color = Color(0xFF120C28).copy(alpha = 0.68f),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.36f)),
+                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.52f)),
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("hud_menu_button")
@@ -897,9 +883,9 @@ fun HudDashboardScreen(
 
                 Surface(
                     onClick = onOpenSettings,
-                    color = Color(0xFF16132E).copy(alpha = 0.88f),
+                    color = Color(0xFF120C28).copy(alpha = 0.68f),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.36f)),
+                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.52f)),
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("hud_settings_button")
@@ -925,7 +911,6 @@ fun HudDashboardScreen(
                     orbState = if (isSpeaking) VoiceOrbState.SPEAKING else orbState,
                     isThinking = isThinking,
                     compactMode = false,
-                    partialTranscript = partialTranscript,
                     alwaysReadyRunning = alwaysReadyRunning,
                     continuousConversationActive = continuousConversationActive,
                     ownerName = ownerName,
@@ -973,49 +958,6 @@ fun HudDashboardScreen(
                 }
             }
 
-            AnimatedVisibility(
-                visible = showActiveReply && (isThinking || (latestModelMessage != null && latestModelMessage.id != dismissedReplyId))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 4.dp)
-                ) {
-                    if (isThinking) {
-                        AliThinkingBubble(
-                            streamingText = streamingReplyText,
-                            onCancelClick = { viewModel.cancelActiveRequest() }
-                        )
-                    } else if (latestModelMessage != null) {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            ConversationBubble(
-                                message = latestModelMessage,
-                                onSpeakClick = {
-                                    viewModel.speakMessage(latestModelMessage.text, latestModelMessage.language)
-                                }
-                            )
-                            IconButton(
-                                onClick = {
-                                    dismissedReplyId = latestModelMessage.id
-                                    showActiveReply = false
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(48.dp)
-                                    .testTag("hud_reply_dismiss_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss reply",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Pill Input Bar ("Ask me anything...")
             CommandInputDock(
                 isThinking = isThinking,
@@ -1027,8 +969,6 @@ fun HudDashboardScreen(
                 },
                 onConsumePhoto = { pendingPhotoBitmap = null },
                 onSubmitText = { text, bitmap ->
-                    showActiveReply = true
-                    dismissedReplyId = null
                     if (bitmap != null) {
                         viewModel.analyzePhoto(bitmap, text)
                     } else {
@@ -1063,8 +1003,11 @@ private fun QuickFeatureCardsRow(
     ) {
         QuickFeatureGlassCard(
             icon = Icons.Outlined.ChatBubbleOutline,
-            iconBg = Color(0xFF1B2749),
-            iconTint = Color(0xFF60A5FA),
+            iconBg = Color(0xFF0E2954).copy(alpha = 0.88f),
+            iconTint = Color(0xFF38BDF8),
+            glowColor = Color(0xFF3B82F6),
+            borderColors = listOf(Color(0xFF60A5FA), Color(0xFF2563EB), Color(0xFF38BDF8)),
+            cardBg = Color(0xFF0A142B).copy(alpha = 0.66f),
             title = "Chat",
             subtitle = "Get instant answers",
             testTag = "card_quick_chat",
@@ -1073,8 +1016,11 @@ private fun QuickFeatureCardsRow(
         )
         QuickFeatureGlassCard(
             icon = Icons.Outlined.Image,
-            iconBg = Color(0xFF23203D),
-            iconTint = Color(0xFFE2E8F0),
+            iconBg = Color(0xFF261746).copy(alpha = 0.88f),
+            iconTint = Color(0xFFF3E8FF),
+            glowColor = Color(0xFFA855F7),
+            borderColors = listOf(Color(0xFFE879F9), Color(0xFF9333EA), Color(0xFFC084FC)),
+            cardBg = Color(0xFF140B29).copy(alpha = 0.66f),
             title = "Create Image",
             subtitle = "Photos & Vision AI",
             testTag = "card_quick_image",
@@ -1083,8 +1029,11 @@ private fun QuickFeatureCardsRow(
         )
         QuickFeatureGlassCard(
             icon = Icons.Outlined.Description,
-            iconBg = Color(0xFF2D1E4D),
-            iconTint = Color(0xFFA855F7),
+            iconBg = Color(0xFF2C164D).copy(alpha = 0.88f),
+            iconTint = Color(0xFFC084FC),
+            glowColor = Color(0xFF9333EA),
+            borderColors = listOf(Color(0xFFC084FC), Color(0xFF7C3AED), Color(0xFFA855F7)),
+            cardBg = Color(0xFF130B29).copy(alpha = 0.66f),
             title = "Write",
             subtitle = "Notes, code, content",
             testTag = "card_quick_write",
@@ -1099,6 +1048,9 @@ private fun QuickFeatureGlassCard(
     icon: ImageVector,
     iconBg: Color,
     iconTint: Color,
+    glowColor: Color,
+    borderColors: List<Color>,
+    cardBg: Color,
     title: String,
     subtitle: String,
     testTag: String,
@@ -1107,56 +1059,88 @@ private fun QuickFeatureGlassCard(
 ) {
     Surface(
         onClick = onClick,
-        color = Color(0xFF131029).copy(alpha = 0.90f),
+        color = cardBg,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.32f)),
-        modifier = modifier.testTag(testTag)
+        border = BorderStroke(
+            width = 1.3.dp,
+            brush = Brush.verticalGradient(colors = borderColors)
+        ),
+        modifier = modifier
+            .drawWithCache {
+                val auraBrush = Brush.radialGradient(
+                    colors = listOf(
+                        glowColor.copy(alpha = 0.24f),
+                        Color.Transparent
+                    )
+                )
+                onDrawBehind {
+                    drawRoundRect(
+                        brush = auraBrush,
+                        cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                    )
+                }
+            }
+            .testTag(testTag)
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = 0.22f),
+                            Color.Transparent
+                        )
+                    )
+                )
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(iconBg),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = iconTint,
-                    modifier = Modifier.size(19.dp)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(iconBg)
+                        .border(1.dp, glowColor.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = iconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = EditorialSerifFont,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    ),
+                    color = Color(0xFFF8FAFC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = EditorialSerifFont,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 10.sp
+                    ),
+                    color = Color(0xFFC4BFE0),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = EditorialSerifFont,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                ),
-                color = Color(0xFFF8FAFC),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = EditorialSerifFont,
-                    fontStyle = FontStyle.Italic,
-                    fontSize = 10.sp
-                ),
-                color = Color(0xFF948EB8),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
         }
     }
 }
@@ -1325,12 +1309,38 @@ private fun CommandInputDock(
     )
 
     Surface(
-        color = Color(0xFF131029).copy(alpha = 0.92f),
+        color = Color(0xFF0E0820).copy(alpha = 0.72f),
         shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(1.dp, NeuralViolet.copy(alpha = 0.40f)),
+        border = BorderStroke(
+            width = 1.5.dp,
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFFC084FC),
+                    Color(0xFF6366F1),
+                    Color(0xFFA855F7),
+                    Color(0xFFE879F9)
+                )
+            )
+        ),
+        shadowElevation = 10.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp)
+            .drawWithCache {
+                val dockGlow = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color(0xFF9333EA).copy(alpha = 0.24f),
+                        Color(0xFF6366F1).copy(alpha = 0.16f),
+                        Color(0xFFA855F7).copy(alpha = 0.24f)
+                    )
+                )
+                onDrawBehind {
+                    drawRoundRect(
+                        brush = dockGlow,
+                        cornerRadius = CornerRadius(28.dp.toPx(), 28.dp.toPx())
+                    )
+                }
+            }
     ) {
         Row(
             modifier = Modifier
@@ -1436,7 +1446,6 @@ private fun LeonOrbHeader(
     orbState: VoiceOrbState,
     isThinking: Boolean,
     compactMode: Boolean,
-    partialTranscript: String,
     alwaysReadyRunning: Boolean,
     continuousConversationActive: Boolean,
     ownerName: String,
@@ -1482,67 +1491,10 @@ private fun LeonOrbHeader(
             modifier = modifier.fillMaxSize()
         ) {
             val tightHeight = maxHeight < 290.dp
-            val orbDiameter = if (tightHeight) 82.dp else 108.dp
-            val artRegionHeight = (maxHeight - if (tightHeight) 84.dp else 112.dp).coerceAtLeast(120.dp)
+            val orbDiameter = if (tightHeight) 88.dp else 108.dp
 
-            // Full 9:16 crimson-obsidian hero backdrop that preserves 100% of the uncropped 16:9 artwork
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(maxHeight - if (tightHeight) 36.dp else 48.dp)
-                    .align(Alignment.TopCenter)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF160408),
-                                Color(0xFF0A0306),
-                                Color(0xFF070514)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFFEF4444).copy(alpha = 0.28f),
-                                Color(0xFF7F1D1D).copy(alpha = 0.14f),
-                                Color.Transparent
-                            )
-                        ),
-                        shape = RoundedCornerShape(24.dp)
-                    )
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_ali_profile_exact),
-                    contentDescription = "ALI AI Custom Profile Scene",
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(artRegionHeight)
-                        .align(Alignment.TopCenter)
-                        .padding(top = if (tightHeight) 2.dp else 6.dp)
-                )
-
-                // Soft bottom feather so hero blends into the Voice Orb & dashboard dock without touching the artwork
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (tightHeight) 44.dp else 64.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color(0xFF070514).copy(alpha = 0.96f)
-                                )
-                            )
-                        )
-                )
-            }
-
-            // Bottom-aligned Overlapping Circular Mic Talk Orb + "Tap to Talk" + Dotted Equalizer
+            // Bottom-aligned Fiery Dragon Eye Talk Orb + "Tap to Talk" + Dotted Equalizer
+            // Top area stays open so the full-bleed 9:16 blood moon, lightning & dragon eye shine through
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1582,16 +1534,6 @@ private fun LeonOrbHeader(
                     pulseScale = pulseState.value,
                     isActive = effectiveState != VoiceOrbState.IDLE || continuousConversationActive
                 )
-
-                if (partialTranscript.isNotBlank() && !tightHeight) {
-                    Text(
-                        text = "\"$partialTranscript\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ArcCyan,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
         }
         return
@@ -1648,15 +1590,6 @@ private fun LeonOrbHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (partialTranscript.isNotBlank()) {
-                    Text(
-                        text = "\"$partialTranscript\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
             trailingContent?.invoke()
@@ -1708,102 +1641,62 @@ private fun DottedEqualizerLine(
 @Composable
 private fun VoiceOrbButton(
     orbSize: androidx.compose.ui.unit.Dp,
-    rotationAngle: Float,
+    @Suppress("UNUSED_PARAMETER") rotationAngle: Float,
     pulseScale: Float,
     continuousConversationActive: Boolean,
     isActiveWave: Boolean = false,
     onOrbClick: () -> Unit
 ) {
-    val ringGradient = remember(continuousConversationActive) {
-        Brush.sweepGradient(
-            colors = if (continuousConversationActive) {
-                listOf(EmeraldTelemetry, ArcCyan, Color(0xFF64FFDA), EmeraldTelemetry)
-            } else {
-                listOf(Color(0xFFC084FC), Color(0xFFF472B6), ArcCyanSoftFallback, Color(0xFF8B5CF6), Color(0xFFC084FC))
-            }
-        )
-    }
     val accessibilityLabel = if (continuousConversationActive) {
         "Stop continuous voice conversation"
     } else {
         "Start ALI AI Voice Command"
+    }
+    val activeScale = if (isActiveWave || continuousConversationActive) {
+        0.98f + (pulseScale - 0.90f) * 0.45f
+    } else {
+        1f
     }
 
     Box(
         modifier = Modifier
             .size(orbSize)
             .clip(CircleShape)
-            .background(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        if (continuousConversationActive) Color(0xFF0E2C28) else Color(0xFF1F1642),
-                        Color(0xFF110C26)
-                    )
-                ),
-                shape = CircleShape
-            )
-            .border(
-                width = 4.dp,
-                brush = ringGradient,
-                shape = CircleShape
-            )
             .clickable(onClick = onOrbClick)
             .semantics { contentDescription = accessibilityLabel }
             .drawWithCache {
-                val primaryColor = if (continuousConversationActive) EmeraldTelemetry else Color(0xFFC084FC)
-                val secondaryColor = if (continuousConversationActive) ArcCyan else Color(0xFF7C3AED)
+                val glowPrimary = if (continuousConversationActive) EmeraldTelemetry else Color(0xFFFF6B00)
+                val glowSecondary = if (continuousConversationActive) ArcCyan else Color(0xFFDC2626)
                 val outerGlowBrush = Brush.radialGradient(
                     colors = listOf(
-                        primaryColor.copy(alpha = if (isActiveWave) 0.42f else 0.24f),
-                        secondaryColor.copy(alpha = 0.14f),
+                        glowPrimary.copy(alpha = if (isActiveWave || continuousConversationActive) 0.44f else 0.24f),
+                        glowSecondary.copy(alpha = 0.16f),
                         Color.Transparent
                     )
                 )
-                val innerTrackStroke = Stroke(width = 1.5.dp.toPx())
-                val outerArcStroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                val centerOffset = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = (size.minDimension / 2f) * 0.78f
-                val arcOffset = Offset(centerOffset.x - baseRadius, centerOffset.y - baseRadius)
-                val arcSize = Size(baseRadius * 2f, baseRadius * 2f)
-
                 onDrawBehind {
-                    drawCircle(brush = outerGlowBrush, radius = (size.minDimension / 2f) * pulseScale)
                     drawCircle(
-                        color = primaryColor.copy(alpha = 0.25f),
-                        radius = baseRadius,
-                        style = innerTrackStroke,
-                        center = centerOffset
+                        brush = outerGlowBrush,
+                        radius = (size.minDimension / 2f) * pulseScale
                     )
-                    if (isActiveWave || continuousConversationActive) {
-                        rotate(rotationAngle, pivot = centerOffset) {
-                            for (deg in listOf(0f, 180f)) {
-                                drawArc(
-                                    color = primaryColor,
-                                    startAngle = deg,
-                                    sweepAngle = 70f,
-                                    useCenter = false,
-                                    topLeft = arcOffset,
-                                    size = arcSize,
-                                    style = outerArcStroke
-                                )
-                            }
-                        }
-                    }
                 }
             }
             .testTag("voice_orb_button"),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Mic,
+        Image(
+            painter = painterResource(id = R.drawable.img_ali_fiery_eye_orb),
             contentDescription = accessibilityLabel,
-            tint = if (continuousConversationActive) EmeraldTelemetry else Color(0xFFD6CCFF),
-            modifier = Modifier.size(orbSize * 0.34f)
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = activeScale
+                    scaleY = activeScale
+                }
         )
     }
 }
-
-private val ArcCyanSoftFallback = Color(0xFF7CEEFF)
 
 @Composable
 private fun PendingConfirmationCard(

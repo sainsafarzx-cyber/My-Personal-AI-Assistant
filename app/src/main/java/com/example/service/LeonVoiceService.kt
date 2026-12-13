@@ -112,7 +112,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         private const val RESTART_ALARM_REQUEST_CODE = 7099
 
         private val WAKE_WORD_REGEX = Regex(
-            pattern = "(?i)(hey\\s+(?:ali|leon)|hi\\s+(?:ali|leon)|ok\\s+(?:ali|leon)|hello\\s+(?:ali|leon)|हे\\s*(?:अली|लियोन)|हाय\\s*(?:अली|लियोन)|है\\s*(?:अली|लियोन)|हलो\\s*(?:अली|लियोन)|ओके\\s*(?:अली|लियोन)|अली|लियोन)"
+            pattern = "(?i)(hey\\s+(?:ali|leon|lia)|hi\\s+(?:ali|leon|lia)|ok\\s+(?:ali|leon|lia)|hello\\s+(?:ali|leon|lia)|हे\\s*(?:अली|लियोन|लिया)|हाय\\s*(?:अली|लियोन|लिया)|है\\s*(?:अली|लियोन|लिया)|हलो\\s*(?:अली|लियोन|लिया)|ओके\\s*(?:अली|लियोन|लिया)|अली|लियोन|लिया)"
         )
 
         fun startAlwaysReady(
@@ -259,6 +259,16 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             startServiceSafe(context, intent)
         }
 
+        fun ensureBackgroundListening(context: Context) {
+            if (!LeonRuntimePrefs.isAlwaysReadyActive(context) || !LeonRuntimePrefs.hasMicPermission(context)) {
+                return
+            }
+            val intent = Intent(context, LeonVoiceService::class.java).apply {
+                action = ACTION_ENSURE_ALIVE
+            }
+            startForegroundSafe(context, intent)
+        }
+
         fun emergencyStop(context: Context) {
             val intent = Intent(context, LeonVoiceService::class.java).apply {
                 action = ACTION_EMERGENCY_STOP
@@ -389,6 +399,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         com.example.core.ensureFirebaseAndAppCheckInitialized(applicationContext)
+        HumanNeuralVoiceEngine.prewarmCommonPhrases(applicationContext)
         createNotificationChannel()
         tts = TextToSpeech(this, this)
         VoiceServiceBridge.setDeviceLocked(isDeviceLocked())
@@ -469,8 +480,13 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     VoiceServiceBridge.setOrbState(
                         if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                     )
-                    if (!VoiceServiceBridge.foregroundMicActive.value) {
-                        scheduleListen(delayMs = 120L)
+                    if (!VoiceServiceBridge.foregroundMicActive.value &&
+                        !isListening &&
+                        !SilentVoiceCaptureEngine.isCapturing.value &&
+                        !LeonSpeaker.isSpeaking.value &&
+                        !HumanNeuralVoiceEngine.isSpeaking.value
+                    ) {
+                        scheduleListen(delayMs = 80L)
                     }
                 } else if (!shouldStaySticky()) {
                     stopSelf()
@@ -1375,7 +1391,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 awaitingActiveCommand = true
                 val remainder = WAKE_WORD_REGEX.replaceFirst(spoken, "")
                     .trim(' ', ',', '.', '!', '?', '।', ':')
-                if (lower in setOf("अली", "ali", "अली जी", "ali ji", "ओ अली", "अरे अली")) {
+                if (lower in setOf("अली", "ali", "लिया", "lia", "अली जी", "ali ji", "ओ अली", "अरे अली")) {
                     VoiceServiceBridge.emitEvent(VoiceServiceEvent.WakeWordDetected)
                     speakText("जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?", AssistantLanguage.HINDI)
                 } else if (remainder.length > 2) {
@@ -1813,7 +1829,15 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         language: AssistantLanguage,
         queueMode: Int = TextToSpeech.QUEUE_FLUSH
     ) {
-        if (!ttsReady) {
+        val cleaned = LeonSpeaker.cleanForSpeech(text)
+        if (cleaned.isBlank()) {
+            recoverOrbAfterSpeechFailure()
+            return
+        }
+        val canSpeakViaNeuralNow = LeonRuntimePrefs.isHumanNeuralVoiceEnabled(applicationContext) &&
+            (queueMode == TextToSpeech.QUEUE_FLUSH || !HumanNeuralVoiceEngine.isSpeaking.value) &&
+            HumanNeuralVoiceEngine.canSpeakImmediately(applicationContext, cleaned, language)
+        if (!ttsReady && !canSpeakViaNeuralNow) {
             if (queueMode == TextToSpeech.QUEUE_FLUSH) {
                 pendingSpeechQueue.clear()
             }
@@ -1885,6 +1909,15 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         val engine = tts
         if (engine == null) {
             recoverOrbAfterSpeechFailure()
+            return
+        }
+        if (!ttsReady) {
+            if (queueMode == TextToSpeech.QUEUE_FLUSH) {
+                pendingSpeechQueue.clear()
+            }
+            pendingSpeechQueue.addLast(PendingSpeech(cleanedText, language, queueMode))
+            mainHandler.removeCallbacks(ttsWatchdogRunnable)
+            mainHandler.postDelayed(ttsWatchdogRunnable, TTS_WATCHDOG_MS)
             return
         }
         SilentSpeechAudioGate.forceUnmuteBeforeSpeech(applicationContext)

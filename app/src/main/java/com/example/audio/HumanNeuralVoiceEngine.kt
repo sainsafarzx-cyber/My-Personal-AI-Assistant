@@ -18,6 +18,7 @@ import com.example.media.LeonMusicEngine
 import com.example.service.VoiceOrbState
 import com.example.service.VoiceServiceBridge
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.InlineDataPart
@@ -47,6 +48,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -56,7 +59,7 @@ private const val MODEL_TTS = "gemini-3.1-flash-tts-preview"
 private const val DEFAULT_SAMPLE_RATE = 24_000
 private const val SYNTHESIS_TIMEOUT_MS = 18_000L
 private const val RETRY_TIMEOUT_MS = 16_000L
-private const val MAX_CACHE_ENTRIES = 20
+private const val MAX_CACHE_ENTRIES = 64
 private const val MAX_NEURAL_TEXT_CHARS = 650
 
 /**
@@ -77,6 +80,9 @@ object HumanNeuralVoiceEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionCounter = AtomicLong(0L)
     private val cacheLock = Any()
+
+    private val prewarmStarted = AtomicBoolean(false)
+    private val personaModels = ConcurrentHashMap<String, GenerativeModel>()
 
     private val audioCache = object : LinkedHashMap<String, DecodedAudio>(MAX_CACHE_ENTRIES + 2, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedAudio>?): Boolean =
@@ -104,6 +110,58 @@ object HumanNeuralVoiceEngine {
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun canSpeakImmediately(
+        context: Context,
+        cleanedText: String,
+        language: AssistantLanguage,
+        personaOverride: String? = null
+    ): Boolean {
+        val ctx = context.applicationContext
+        val formattedText = formatForNaturalDelivery(cleanedText, language).take(MAX_NEURAL_TEXT_CHARS)
+        if (formattedText.isEmpty()) return false
+        val persona = personaOverride
+            ?.takeIf { it in LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS }
+            ?: LeonRuntimePrefs.getHumanVoicePersona(ctx)
+        val cacheKey = buildCacheKey(persona, language.code, formattedText)
+        val hasCached = synchronized(cacheLock) { audioCache.containsKey(cacheKey) }
+        return hasCached || isNetworkConnected(ctx)
+    }
+
+    fun prewarmCommonPhrases(context: Context) {
+        val ctx = context.applicationContext
+        if (!LeonRuntimePrefs.isHumanNeuralVoiceEnabled(ctx) || !isNetworkConnected(ctx)) {
+            return
+        }
+        if (!prewarmStarted.compareAndSet(false, true)) {
+            return
+        }
+        val persona = LeonRuntimePrefs.getHumanVoicePersona(ctx)
+        val commonCues = listOf(
+            "जी, बताइए।",
+            "मैं आपके सवालों के जवाब देने के लिए तैयार हूँ।"
+        )
+        engineScope.launch {
+            runCatching {
+                com.example.core.ensureFirebaseAndAppCheckInitialized(ctx)
+                for (cue in commonCues) {
+                    val formatted = formatForNaturalDelivery(cue, AssistantLanguage.HINDI)
+                    val cacheKey = buildCacheKey(persona, AssistantLanguage.HINDI.code, formatted)
+                    val alreadyCached = synchronized(cacheLock) { audioCache.containsKey(cacheKey) }
+                    if (!alreadyCached && isNetworkConnected(ctx)) {
+                        val decoded = runCatching {
+                            synthesizeFromFirebaseAi(formatted, persona, SYNTHESIS_TIMEOUT_MS)
+                        }.getOrNull()
+                        if (decoded != null && decoded.pcmBytes.isNotEmpty()) {
+                            synchronized(cacheLock) {
+                                audioCache[cacheKey] = decoded
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun speak(
@@ -168,12 +226,13 @@ object HumanNeuralVoiceEngine {
 
                 if (sessionCounter.get() != sessionId) return@launch
                 _activeVoiceStatus.value = "Neural HD • $persona • ${language.label}"
-                mainHandler.post {
-                    if (sessionCounter.get() == sessionId) {
-                        onPlaybackStarted()
-                    }
-                }
-                playPcmAudioTrack(ctx, audio, speed, sessionId)
+                playPcmAudioTrack(
+                    context = ctx,
+                    audio = audio,
+                    speed = speed,
+                    sessionId = sessionId,
+                    onPlaybackStarted = onPlaybackStarted
+                )
                 completedNormally = true
             } catch (ce: CancellationException) {
                 throw ce
@@ -263,18 +322,24 @@ object HumanNeuralVoiceEngine {
     }
 
     @OptIn(PublicPreviewAPI::class)
+    private fun getOrCreateTtsModel(persona: String): GenerativeModel =
+        personaModels.getOrPut(persona) {
+            Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+                modelName = MODEL_TTS,
+                generationConfig = generationConfig {
+                    responseModalities = listOf(ResponseModality.AUDIO)
+                    speechConfig = SpeechConfig(voice = Voice(persona))
+                }
+            )
+        }
+
+    @OptIn(PublicPreviewAPI::class)
     private suspend fun synthesizeFromFirebaseAi(
         spokenText: String,
         persona: String,
         timeoutMs: Long
     ): DecodedAudio? = withTimeout(timeoutMs) {
-        val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = MODEL_TTS,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.AUDIO)
-                speechConfig = SpeechConfig(voice = Voice(persona))
-            }
-        )
+        val model = getOrCreateTtsModel(persona)
         val response = model.generateContent(content { text(spokenText) })
         val audioParts = response.candidates
             .firstOrNull()
@@ -305,7 +370,8 @@ object HumanNeuralVoiceEngine {
         context: Context,
         audio: DecodedAudio,
         speed: Float,
-        sessionId: Long
+        sessionId: Long,
+        onPlaybackStarted: () -> Unit
     ) = withContext(Dispatchers.IO) {
         val sampleRate = audio.sampleRateHz.coerceIn(8_000, 48_000)
         val minBuf = AudioTrack.getMinBufferSize(
@@ -356,6 +422,11 @@ object HumanNeuralVoiceEngine {
                 }
             }
             track.play()
+            mainHandler.post {
+                if (sessionCounter.get() == sessionId) {
+                    onPlaybackStarted()
+                }
+            }
 
             val data = applySmoothFadeEnvelope(audio.pcmBytes, sampleRate)
             val totalFrames = data.size / 2
@@ -451,14 +522,24 @@ object HumanNeuralVoiceEngine {
     }
 
     internal fun formatForNaturalDelivery(text: String, language: AssistantLanguage): String {
-        val clean = text
+        val urlPlaceholders = mutableListOf<String>()
+        val withoutUrls = Regex("https?://\\S+").replace(text) { match ->
+            val idx = urlPlaceholders.size
+            urlPlaceholders.add(match.value)
+            " URLTOKEN${idx}END "
+        }
+        var clean = withoutUrls
             .replace("—", ", ")
             .replace("•", ", ")
             .replace("۔", ". ")
             .replace("،", ", ")
+            .replace(Regex("(?<=[\\p{L}\\p{M}])/(?=[\\p{L}\\p{M}])"), ", ")
             .replace(Regex("[*_`#~|]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+        urlPlaceholders.forEachIndexed { idx, url ->
+            clean = clean.replace("URLTOKEN${idx}END", url)
+        }
         return if (language == AssistantLanguage.URDU || language == AssistantLanguage.BENGALI) {
             clean
         } else {
