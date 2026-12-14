@@ -2136,6 +2136,298 @@ class ExampleRobolectricTest {
         assertTrue(formatted.contains("टॉर्च, ब्राइटनेस"))
         assertTrue(formatted.contains("https://example.com/a/b"))
     }
+
+    @Test
+    fun `chatgpt upgrade routes live internet search manages chat sessions and renders camera history new chat controls`() {
+        runBlocking {
+        val brain = AliAiBrain()
+
+        // Live web search detection
+        assertTrue(brain.needsLiveWebSearch("आज दिल्ली का मौसम कैसा है?"))
+        assertTrue(brain.needsLiveWebSearch("What is the live IPL cricket score right now?"))
+        assertTrue(brain.needsLiveWebSearch("आज सोने का भाव क्या है?"))
+        assertFalse(brain.needsLiveWebSearch("हेलो, कैसे हो?"))
+        assertFalse(brain.needsLiveWebSearch("What is photosynthesis?"))
+
+        // Multi-session Chat History & auto-title persistence in Room
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LeonDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LeonRepository(db, null)
+            repo.ensureDefaultPreferences()
+
+            val sessionA = repo.createChatSession(title = "New Chat", sessionId = "session-a")
+            repo.addConversationMessage("user", "पाइथन में फंक्शन कैसे बनाएं?", AssistantLanguage.HINDI, sessionId = sessionA.id)
+            repo.addConversationMessage("model", "def keyword से फंक्शन बनता है।", AssistantLanguage.HINDI, sessionId = sessionA.id)
+
+            val sessionB = repo.createChatSession(title = "New Chat", sessionId = "session-b")
+            repo.addConversationMessage("user", "[फ़ोटो] इस बिल में टोटल कितना है?", AssistantLanguage.HINDI, sessionId = sessionB.id)
+
+            val sessions = repo.getChatSessionsOnce()
+            assertEquals(2, sessions.size)
+            assertTrue(sessions.any { it.id == "session-a" && it.title.contains("पाइथन") })
+            assertTrue(sessions.any { it.id == "session-b" && it.title.contains("इस बिल") })
+
+            val msgsA = repo.getRecentConversationsForSessionOnce("session-a")
+            assertEquals(2, msgsA.size)
+            assertEquals(1, repo.getRecentConversationsForSessionOnce("session-b").size)
+
+            repo.deleteChatSession("session-a")
+            assertTrue(repo.getRecentConversationsForSessionOnce("session-a").isEmpty())
+            assertEquals(1, repo.getChatSessionsOnce().size)
+        } finally {
+            db.close()
+        }
+
+        // Home camera button & Chat Camera + History + New Chat UI controls
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hud_camera_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_analyze_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("nav_chat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_camera_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_photo_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_history_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_new_chat_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_tts_toggle_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chat_history_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet_new_chat_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun `advanced ai citations routing bargein thresholds and speech cleanup work reliably`() {
+        val brain = AliAiBrain()
+
+        // Grounding source label formatting filters Vertex AI proxy domains & strips www
+        assertNull(
+            brain.formatSourceLabel(
+                title = "vertexaisearch.cloud.google.com",
+                domain = "vertexaisearch.cloud.google.com",
+                uri = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/xyz"
+            )
+        )
+        assertEquals(
+            "IMD Weather",
+            brain.formatSourceLabel(
+                title = "IMD Weather",
+                domain = "vertexaisearch.cloud.google.com",
+                uri = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/xyz"
+            )
+        )
+        assertEquals(
+            "imd.gov.in",
+            brain.formatSourceLabel("IMD Weather", "www.imd.gov.in", "https://www.imd.gov.in/forecast")
+        )
+        assertEquals(
+            "bbc.com",
+            brain.formatSourceLabel(null, null, "https://www.bbc.com/news/world-123")
+        )
+
+        // Localized source footer deduplicates and caps at 3 sources without duplicating existing footers
+        val hindiWithSources = brain.appendWebSourcesFooter(
+            answerText = "आज दिल्ली में मौसम साफ रहेगा।",
+            sourceLabels = listOf("imd.gov.in", "ndtv.in", "imd.gov.in", "bbc.com", "reuters.com"),
+            language = AssistantLanguage.HINDI
+        )
+        assertTrue(hindiWithSources.contains("स्रोत: imd.gov.in, ndtv.in, bbc.com"))
+        assertFalse(hindiWithSources.contains("reuters.com"))
+        assertEquals(
+            hindiWithSources,
+            brain.appendWebSourcesFooter(hindiWithSources, listOf("other.org"), AssistantLanguage.HINDI)
+        )
+
+        val englishWithSources = brain.appendWebSourcesFooter(
+            answerText = "Cloudy skies expected today.",
+            sourceLabels = listOf("weather.com"),
+            language = AssistantLanguage.ENGLISH
+        )
+        assertTrue(englishWithSources.endsWith("Sources: weather.com"))
+
+        // Math, Coding, Email/Application, and Story/Script prompts route to AI Brain instead of device actions
+        assertFalse(brain.isLikelyDeviceActionPrompt("गणित का सवाल हल करो: 2x + 5 = 15"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("Python में bubble sort का कोड लिखो"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("छुट्टी के लिए एप्लिकेशन लिखो"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("Write a professional email for leave"))
+        assertFalse(brain.isLikelyDeviceActionPrompt("YouTube वीडियो के लिए एक स्क्रिप्ट लिखो"))
+        assertTrue(brain.isLikelyDeviceActionPrompt("WhatsApp पर राहुल को मैसेज भेजो"))
+        assertTrue(brain.isLikelyDeviceActionPrompt("Instagram पर मेरी स्टोरी लगाओ"))
+
+        // Voice barge-in thresholds stay safely above speaker baseline and scale on louder playback
+        val (quietTrigger, quietFrames) = com.example.audio.SilentVoiceCaptureEngine.computeBargeInThresholds(150.0)
+        val (loudTrigger, loudFrames) = com.example.audio.SilentVoiceCaptureEngine.computeBargeInThresholds(900.0)
+        assertTrue(quietTrigger >= 880.0)
+        assertTrue(loudTrigger > quietTrigger)
+        assertTrue(quietFrames >= 3 && loudFrames >= 3)
+
+        // Speech cleaner hides bare URLs & long code blocks from voice playback while keeping text readable
+        val spokenUrlCleaned = com.example.audio.LeonSpeaker.cleanForSpeech(
+            "खबर [NDTV India](https://www.ndtv.com/india) और https://example.com/news पर देखें।"
+        )
+        assertTrue(spokenUrlCleaned.contains("NDTV India"))
+        assertFalse(spokenUrlCleaned.contains("https://"))
+
+        val spokenCodeCleaned = com.example.audio.LeonSpeaker.cleanForSpeech(
+            "यहाँ Python कोड है:\n```python\ndef add_numbers(a, b):\n    total = a + b\n    return total\nprint(add_numbers(3, 4))\n```\nसमझ आ गया?"
+        )
+        assertTrue(spokenCodeCleaned.contains("कोड स्क्रीन पर दिया गया है"))
+        assertFalse(spokenCodeCleaned.contains("add_numbers"))
+    }
+
+    @Test
+    fun `male and female voice options persist switch personas and select matching tts voices`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Default is Female (Zephyr)
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Zephyr")
+        assertEquals(com.example.core.VoiceGender.FEMALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
+        assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+
+        // Switch to Male Voice -> defaults to Charon
+        com.example.core.LeonRuntimePrefs.setVoiceGender(context, com.example.core.VoiceGender.MALE)
+        assertEquals(com.example.core.VoiceGender.MALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
+        assertEquals("Charon", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+
+        // Pick Orus -> remembers Orus for Male even after toggling Female -> Male
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Orus")
+        assertEquals(com.example.core.VoiceGender.MALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
+        com.example.core.LeonRuntimePrefs.setVoiceGender(context, com.example.core.VoiceGender.FEMALE)
+        assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        com.example.core.LeonRuntimePrefs.setVoiceGender(context, com.example.core.VoiceGender.MALE)
+        assertEquals("Orus", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+
+        // Studio personas list separates Male and Female choices
+        assertTrue("Charon" in com.example.core.LeonRuntimePrefs.personasForGender(com.example.core.VoiceGender.MALE))
+        assertTrue("Fenrir" in com.example.core.LeonRuntimePrefs.personasForGender(com.example.core.VoiceGender.MALE))
+        assertTrue("Aoede" in com.example.core.LeonRuntimePrefs.personasForGender(com.example.core.VoiceGender.FEMALE))
+
+        // Offline TTS descriptor selection respects Male vs Female for both Hindi and English
+        val hiIn = java.util.Locale.forLanguageTag("hi-IN")
+        val enIn = java.util.Locale.forLanguageTag("en-IN")
+        val hiVoices = listOf(
+            com.example.audio.LeonSpeaker.VoiceDescriptor(
+                name = "hi-in-x-hia-local",
+                locale = hiIn,
+                isNetworkRequired = false,
+                quality = android.speech.tts.Voice.QUALITY_VERY_HIGH
+            ),
+            com.example.audio.LeonSpeaker.VoiceDescriptor(
+                name = "hi-in-x-hid-local",
+                locale = hiIn,
+                isNetworkRequired = false,
+                quality = android.speech.tts.Voice.QUALITY_HIGH
+            )
+        )
+        val enVoices = listOf(
+            com.example.audio.LeonSpeaker.VoiceDescriptor(
+                name = "en-in-x-ena-local",
+                locale = enIn,
+                isNetworkRequired = false,
+                quality = android.speech.tts.Voice.QUALITY_VERY_HIGH
+            ),
+            com.example.audio.LeonSpeaker.VoiceDescriptor(
+                name = "en-in-x-end-local",
+                locale = enIn,
+                isNetworkRequired = false,
+                quality = android.speech.tts.Voice.QUALITY_HIGH
+            )
+        )
+        assertEquals(
+            "hi-in-x-hid-local",
+            com.example.audio.LeonSpeaker.selectBestVoiceDescriptor(
+                hiVoices,
+                hiIn,
+                com.example.core.VoiceGender.MALE
+            )?.name
+        )
+        assertEquals(
+            "en-in-x-end-local",
+            com.example.audio.LeonSpeaker.selectBestVoiceDescriptor(
+                enVoices,
+                enIn,
+                com.example.core.VoiceGender.MALE
+            )?.name
+        )
+        assertEquals(
+            "hi-in-x-hia-local",
+            com.example.audio.LeonSpeaker.selectBestVoiceDescriptor(
+                hiVoices,
+                hiIn,
+                com.example.core.VoiceGender.FEMALE
+            )?.name
+        )
+        assertEquals(
+            "en-in-x-ena-local",
+            com.example.audio.LeonSpeaker.selectBestVoiceDescriptor(
+                enVoices,
+                enIn,
+                com.example.core.VoiceGender.FEMALE
+            )?.name
+        )
+
+        // Male pitch stays deep and natural while Female stays warm and clear
+        val maleConfirmedPitch = com.example.audio.LeonSpeaker.resolveEffectivePitchForGender(
+            basePitch = 1.0f,
+            gender = com.example.core.VoiceGender.MALE,
+            confirmedGenderMatch = true
+        )
+        val maleFallbackPitch = com.example.audio.LeonSpeaker.resolveEffectivePitchForGender(
+            basePitch = 1.0f,
+            gender = com.example.core.VoiceGender.MALE,
+            confirmedGenderMatch = false
+        )
+        assertEquals(1.0f, maleConfirmedPitch, 0.01f)
+        assertTrue(maleFallbackPitch < 1.0f)
+
+        // Neural cache keys separate Male vs Female & Hindi vs English
+        val hiMaleKey = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Charon", "hi", "नमस्ते")
+        val hiFemaleKey = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Zephyr", "hi", "नमस्ते")
+        val enMaleKey = com.example.audio.HumanNeuralVoiceEngine.buildCacheKey("Charon", "en", "Hello")
+        assertTrue(hiMaleKey != hiFemaleKey)
+        assertTrue(hiMaleKey != enMaleKey)
+
+        // Reset clean state
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Zephyr")
+    }
+
+    @Test
+    fun `voice settings ui displays male and female options and switches immediately across screens`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.core.LeonRuntimePrefs.setHumanVoicePersona(context, "Zephyr")
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_security").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("voice_settings_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_gender_male_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_gender_female_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("test_voice_hindi_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("test_voice_english_button").performScrollTo().assertIsDisplayed()
+
+        // Switch to Male Voice in Settings -> applies immediately & persists to prefs
+        composeRule.onNodeWithTag("voice_gender_male_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.example.core.VoiceGender.MALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
+        assertEquals("Charon", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+        composeRule.onNodeWithTag("voice_persona_orus").performScrollTo().assertIsDisplayed()
+
+        // Navigate to Chat -> quick Voice Settings badge shows Male Voice & opens sheet to switch back
+        composeRule.onNodeWithTag("nav_chat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_voice_settings_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("voice_gender_female_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(com.example.core.VoiceGender.FEMALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
+        assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+    }
 }
-
-

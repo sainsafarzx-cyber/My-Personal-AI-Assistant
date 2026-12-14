@@ -7,10 +7,23 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.example.data.AssistantLanguage
 
+enum class VoiceGender(
+    val wireValue: String,
+    val label: String,
+    val hindiLabel: String
+) {
+    FEMALE("female", "Female Voice", "महिला आवाज़"),
+    MALE("male", "Male Voice", "पुरुष आवाज़");
+
+    companion object {
+        fun fromWire(value: String?): VoiceGender =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: FEMALE
+    }
+}
+
 /**
  * Synchronous SharedPreferences store for runtime permission batch state and
- * persistent Always-Ready / Continuous Voice service recovery across task swipe-away
- * (onTaskRemoved), process restarts (START_STICKY with null intent), and device reboot.
+ * persistent Always-Ready / Continuous Voice / Voice Gender recovery across restarts.
  */
 object LeonRuntimePrefs {
     private const val PREFS_NAME = "leon_runtime_state"
@@ -23,16 +36,35 @@ object LeonRuntimePrefs {
     private const val KEY_VOICE_PITCH = "voice_pitch"
     private const val KEY_HUMAN_NEURAL_VOICE_ENABLED = "human_neural_voice_enabled"
     private const val KEY_HUMAN_VOICE_PERSONA = "human_voice_persona"
+    private const val KEY_VOICE_GENDER = "voice_gender"
+    private const val KEY_LAST_FEMALE_VOICE_PERSONA = "last_female_voice_persona"
+    private const val KEY_LAST_MALE_VOICE_PERSONA = "last_male_voice_persona"
 
     const val DEFAULT_SWEET_VOICE_PITCH = 1.0f
     const val DEFAULT_HUMAN_VOICE_PERSONA = "Zephyr"
+    const val DEFAULT_FEMALE_VOICE_PERSONA = "Zephyr"
+    const val DEFAULT_MALE_VOICE_PERSONA = "Charon"
+
     val SUPPORTED_HUMAN_VOICE_PERSONAS = listOf("Zephyr", "Aoede", "Leda", "Kore", "Puck")
+    val SUPPORTED_FEMALE_VOICE_PERSONAS = listOf("Zephyr", "Aoede", "Leda", "Kore")
+    val SUPPORTED_MALE_VOICE_PERSONAS = listOf("Charon", "Orus", "Fenrir", "Puck")
+    val ALL_SUPPORTED_HUMAN_VOICE_PERSONAS =
+        (SUPPORTED_FEMALE_VOICE_PERSONAS + SUPPORTED_MALE_VOICE_PERSONAS).distinct()
+
+    fun voiceGenderForPersona(persona: String): VoiceGender =
+        if (persona in SUPPORTED_MALE_VOICE_PERSONAS) VoiceGender.MALE else VoiceGender.FEMALE
+
+    fun personasForGender(gender: VoiceGender): List<String> =
+        if (gender == VoiceGender.MALE) SUPPORTED_MALE_VOICE_PERSONAS else SUPPORTED_FEMALE_VOICE_PERSONAS
 
     fun personaLabel(persona: String): String = when (persona) {
         "Zephyr" -> "Zephyr (फ़्रेश)"
         "Aoede" -> "Aoede (मधुर)"
         "Leda" -> "Leda (प्यारी)"
         "Kore" -> "Kore (साफ़)"
+        "Charon" -> "Charon (गहरी व साफ़)"
+        "Orus" -> "Orus (संतुलित व दमदार)"
+        "Fenrir" -> "Fenrir (जीवंत व दोस्ताना)"
         "Puck" -> "Puck (चहकती)"
         else -> persona
     }
@@ -97,15 +129,57 @@ object LeonRuntimePrefs {
         prefs(context).edit().putBoolean(KEY_HUMAN_NEURAL_VOICE_ENABLED, enabled).apply()
     }
 
+    fun getVoiceGender(context: Context): VoiceGender {
+        val raw = prefs(context).getString(KEY_VOICE_GENDER, null)
+        if (!raw.isNullOrBlank()) {
+            return VoiceGender.fromWire(raw)
+        }
+        return voiceGenderForPersona(getHumanVoicePersona(context))
+    }
+
+    fun setVoiceGender(context: Context, gender: VoiceGender) {
+        val sp = prefs(context)
+        val currentPersona = getHumanVoicePersona(context)
+        val nextPersona = if (voiceGenderForPersona(currentPersona) == gender) {
+            currentPersona
+        } else if (gender == VoiceGender.MALE) {
+            val savedMale = sp.getString(KEY_LAST_MALE_VOICE_PERSONA, DEFAULT_MALE_VOICE_PERSONA)
+            if (savedMale in SUPPORTED_MALE_VOICE_PERSONAS) savedMale!! else DEFAULT_MALE_VOICE_PERSONA
+        } else {
+            val savedFemale = sp.getString(KEY_LAST_FEMALE_VOICE_PERSONA, DEFAULT_FEMALE_VOICE_PERSONA)
+            if (savedFemale in SUPPORTED_FEMALE_VOICE_PERSONAS) savedFemale!! else DEFAULT_FEMALE_VOICE_PERSONA
+        }
+        sp.edit()
+            .putString(KEY_VOICE_GENDER, gender.wireValue)
+            .putString(KEY_HUMAN_VOICE_PERSONA, nextPersona)
+            .apply()
+    }
+
     fun getHumanVoicePersona(context: Context): String {
         val saved = prefs(context).getString(KEY_HUMAN_VOICE_PERSONA, DEFAULT_HUMAN_VOICE_PERSONA)
             ?: DEFAULT_HUMAN_VOICE_PERSONA
-        return if (saved in SUPPORTED_HUMAN_VOICE_PERSONAS) saved else DEFAULT_HUMAN_VOICE_PERSONA
+        return if (saved in ALL_SUPPORTED_HUMAN_VOICE_PERSONAS) saved else DEFAULT_HUMAN_VOICE_PERSONA
     }
 
     fun setHumanVoicePersona(context: Context, persona: String) {
-        val normalized = if (persona in SUPPORTED_HUMAN_VOICE_PERSONAS) persona else DEFAULT_HUMAN_VOICE_PERSONA
-        prefs(context).edit().putString(KEY_HUMAN_VOICE_PERSONA, normalized).apply()
+        val sp = prefs(context)
+        if (persona in ALL_SUPPORTED_HUMAN_VOICE_PERSONAS) {
+            val gender = voiceGenderForPersona(persona)
+            val editor = sp.edit()
+                .putString(KEY_HUMAN_VOICE_PERSONA, persona)
+                .putString(KEY_VOICE_GENDER, gender.wireValue)
+            if (gender == VoiceGender.MALE) {
+                editor.putString(KEY_LAST_MALE_VOICE_PERSONA, persona)
+            } else {
+                editor.putString(KEY_LAST_FEMALE_VOICE_PERSONA, persona)
+            }
+            editor.apply()
+        } else {
+            sp.edit()
+                .putString(KEY_HUMAN_VOICE_PERSONA, DEFAULT_HUMAN_VOICE_PERSONA)
+                .putString(KEY_VOICE_GENDER, VoiceGender.FEMALE.wireValue)
+                .apply()
+        }
     }
 
     fun hasMicPermission(context: Context): Boolean =

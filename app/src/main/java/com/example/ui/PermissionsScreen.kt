@@ -59,7 +59,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.LeonRuntimePrefs
 import com.example.data.ActionType
+import com.example.data.AssistantLanguage
 import com.example.data.CapturedNotification
+import com.example.data.UiState
+import com.example.data.UserPreferences
 import com.example.ui.theme.AmberCaution
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepObsidian
@@ -77,6 +80,9 @@ fun PermissionsScreen(
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val draftedReply by viewModel.draftedReply.collectAsStateWithLifecycle()
+    val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val prefs = (prefsState as? UiState.Success)?.data ?: UserPreferences()
+    val selectedLanguage = AssistantLanguage.fromCode(prefs.defaultLanguage)
 
     LaunchedEffect(Unit) {
         viewModel.refreshTelemetry()
@@ -179,6 +185,15 @@ fun PermissionsScreen(
                     }
                 }
             }
+        }
+
+        // Voice Settings Card (Male & Female Voice Options)
+        item {
+            VoiceSettingsSectionCard(
+                viewModel = viewModel,
+                selectedLanguage = selectedLanguage,
+                showAdvancedControls = true
+            )
         }
 
         // Runtime Permissions

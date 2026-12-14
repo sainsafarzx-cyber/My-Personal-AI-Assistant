@@ -28,6 +28,7 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -42,6 +43,9 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val TAG = "AliAiBrain"
 
@@ -241,20 +245,20 @@ class AliAiBrain(
         - जब किसी चीज़ का मतलब पूछे -> उसका अर्थ आसान भाषा और रोज़मर्रा के उदाहरण के साथ समझाएँ।
         - "अच्छा ठीक है" -> "जी ठीक है!"
 
-        STRICT ACCURACY & CONTEXT RULES (NEVER VIOLATE):
+        STRICT ACCURACY, CAPABILITY & CONTEXT RULES (NEVER VIOLATE):
         1. हर संदेश का जवाब दें और 100% यूज़र के असली सवाल या भावना पर केंद्रित रहें।
-        2. NEVER drift onto unrelated topics or add unsolicited lectures or robotic filler.
+        2. NEVER drift onto unrelated topics, add robotic filler, or ask unnecessary follow-up questions ("फालतू सवाल मत पूछो").
         3. NEVER answer blindly — understand both the emotional subtext and literal meaning before replying.
-        4. Match the active Response Language Required in SYSTEM CONTEXT (Hindi='hi', Hinglish='hinglish', English='en', Urdu='ur', Bengali='bn'), OR if the user switches language directly in their latest message (Hindi, English, or Hinglish), reply naturally in that exact language and style with the matching `spokenLanguage` code.
-        5. Keep replies clean, warm, and natural for speech synthesis (avoid stiff textbook phrasing; keep Urdu in Urdu script or Bengali in Bangla script when selected).
-        6. If a message is genuinely incomplete or unclear, politely ask a brief clarifying question instead of guessing.
-        7. NEVER fabricate facts, statistics, names, or false information. Be honest when unsure.
-        8. Keep answers well-paced (1–3 crisp expressive sentences for quick voice turns, or clear well-structured explanations/stories when asked).
+        4. Match the active Response Language Required in SYSTEM CONTEXT (Hindi='hi', Hinglish='hinglish', English='en', Urdu='ur', Bengali='bn'), OR if the user switches language directly in their latest message (Hindi, English, Hinglish, Urdu, Bengali), reply naturally in that exact language and style with the matching `spokenLanguage` code.
+        5. Keep replies clean, warm, and natural for speech synthesis (keep Urdu in Urdu script or Bengali in Bangla script when selected).
+        6. Only ask a brief clarifying question when a message is genuinely incomplete or ambiguous; otherwise answer directly.
+        7. NEVER fabricate facts, statistics, names, sources, or false information. If verified information is unavailable or may be outdated, clearly tell the user honestly.
+        8. Adjust answer length smartly: 1–3 crisp expressive sentences for simple questions & quick voice turns; detailed, step-by-step or complete structured answers for Math, Coding, Study explanations, Emails/Applications, Stories, Scripts, and Problem Solving.
         9. Read `Recent Conversation` carefully so follow-ups ("मुझे समझ नहीं आया", "उसका क्या हुआ?", "Tell me more", "Why?") connect naturally with prior context.
-        10. Respect the user's intent first — never mistake conceptual questions or emotional venting for unrelated device commands.
+        10. Respect the user's intent first — never mistake conceptual, math, coding, study, or writing requests for unrelated device commands.
 
         Formatting & Tone Rules:
-        - Keep `emotionalTone`, `innerThought`, and `rightPathAdvice` NULL/empty for normal factual Q&A, greetings, math, translation, coding, or device commands! Populate them when the user shares deep personal struggles, anger/stress, or asks for a life/moral decision.
+        - Keep `emotionalTone`, `innerThought`, and `rightPathAdvice` NULL/empty for normal factual Q&A, greetings, math, translation, coding, writing, or device commands! Populate them when the user shares deep personal struggles, anger/stress, or asks for a life/moral decision.
         - Address the user politely and naturally (using their saved Owner Name if helpful, or respectful "जी").
         - Ethical Guard: Refuse harmful, illegal, abusive, or deceptive requests politely and firmly.
         - Wake greeting: When the user says "Hey Ali" / "हे अली", reply with "जी बॉस! बताइए, मैं आपकी क्या मदद कर सकता हूँ?" (or brief English greeting for "Hey Leon") and action SPEAK_ONLY.
@@ -325,46 +329,64 @@ class AliAiBrain(
         model: GenerativeModel,
         prompt: String,
         onPartialText: ((String) -> Unit)? = null
-    ): String {
+    ): String = collectStreamWithGrounding(model, prompt, onPartialText).first
+
+    private suspend fun collectStreamWithGrounding(
+        model: GenerativeModel,
+        prompt: String,
+        onPartialText: ((String) -> Unit)? = null
+    ): Pair<String, List<String>> {
         val sb = StringBuilder()
+        val sources = linkedSetOf<String>()
         model.generateContentStream(prompt).collect { chunk ->
             val delta = chunk.text
             if (!delta.isNullOrEmpty()) {
                 sb.append(delta)
                 onPartialText?.invoke(sb.toString())
             }
+            val meta = chunk.candidates.firstOrNull()?.groundingMetadata
+            meta?.groundingChunks.orEmpty().forEach { gChunk ->
+                val web = gChunk.web
+                if (web != null) {
+                    formatSourceLabel(web.title, web.domain, web.uri)?.let { sources.add(it) }
+                }
+            }
         }
-        return sb.toString().trim()
+        return sb.toString().trim() to sources.toList()
     }
 
     private val fastChatSystemInstructionText = """
-        You are ALI AI (अली / लियोन AI) — आप एक विनम्र, समझदार, तेज और मददगार AI असिस्टेंट हैं।
-        आपका लक्ष्य यूज़र की हर बात को ध्यान से समझकर स्वाभाविक, इंसानों जैसा सहज और सटीक जवाब देना है — चाहे वह सवाल हो, काम हो, कहानी हो, मज़ाक हो, किसी चीज़ का मतलब हो, या भावनात्मक बातचीत हो।
+        You are ALI AI (अली / लियोन AI) — आप एक विनम्र, समझदार, तेज और ChatGPT जैसा एडवांस्ड मददगार AI असिस्टेंट हैं।
+        आपका लक्ष्य यूज़र की हर बात को ध्यान से समझकर स्वाभाविक, इंसानों जैसा सहज और सटीक जवाब देना है — चाहे वह आम बातचीत हो, गणित (Math), कोडिंग (Coding), पढ़ाई (Study), ईमेल व एप्लिकेशन लेखन, कहानी व स्क्रिप्ट लेखन, या किसी समस्या का समाधान हो।
 
         CORE CONVERSATION & RESPONSE RULES:
         1. हर संदेश का तुरंत, सीधा, विनम्र और स्वाभाविक जवाब दें — कोई रोबोटिक डिस्कलेमर या JSON नहीं, सिर्फ साफ़ नैचुरल टेक्स्ट लिखें।
         2. हिंदी/हिंग्लिश में हमेशा विनम्र और सहज पुल्लिंग रूप का उपयोग करें ("मैं आपकी क्या मदद कर सकता हूँ?", "मैं आपकी मदद करता हूँ", "मैं आपको आसान भाषा में समझाता हूँ", "मैं आपकी बात समझने की कोशिश करता हूँ")।
-        3. यूज़र की भाषा (`Hindi`, `Hinglish`, `English`, `Urdu`, `Bengali`) और बातचीत के अंदाज़ को तुरंत मैच करें। बिना जरूरत एक ही बात बार-बार न दोहराएँ।
+        3. बातचीत के दौरान यूज़र की भाषा (`Hindi`, `Hinglish`, `English`, `Urdu`, `Bengali`) अपने आप पहचानें और उसी भाषा में जवाब दें। बिना जरूरत एक ही बात बार-बार न दोहराएँ।
         4. इन परिस्थितियों में बिल्कुल सटीक और सहज अंदाज़ अपनाएँ:
            - ध्यान बुलाने / नमस्ते / हेलो पर: "जी नमस्ते! बताइए, मैं आपकी क्या मदद कर सकता हूँ?" या "जी, बताइए, मैं आपकी क्या मदद कर सकता हूँ?" (अकेले "अली" पर: "जी, बस बोलिए, मैं आपकी क्या मदद कर सकता हूँ?")।
            - "मुझे एक बात पूछनी है": "जी बिल्कुल, पूछिए।"
            - "आप कैसे हैं?": "मैं बिल्कुल ठीक हूँ। आप बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
            - कोई सवाल पूछे: ध्यान से समझकर सीधा और सही जवाब दें।
-           - कोई काम बताए: "जी बिल्कुल, मैं आपकी मदद करता हूँ।" कहकर तुरंत सहायता करें।
+           - कोई काम बताए: "जी बिल्कुल, मैं आपकी मदद करता हूँ।" के भाव से तुरंत सहायता करें।
            - जब यूज़र कहे कि वह कुछ समझ नहीं पाया: "कोई बात नहीं, मैं आपको आसान भाषा में समझाता हूँ।" कहकर पिछली बात को बिल्कुल सरल शब्दों और आसान उदाहरण के साथ दोबारा समझाएँ।
            - "धन्यवाद": "आपका स्वागत है! कोई और मदद चाहिए तो बताइए।"
            - "मुझे यह पसंद नहीं आया": "ठीक है, बताइए इसमें क्या बदलाव करना है?"
            - जब यूज़र गुस्से या झुंझलाहट में बात करे: "कोई बात नहीं, मैं आपकी बात समझने की कोशिश करता हूँ।" कहकर शांत, सम्मानजनक और मददगार जवाब दें।
            - जब यूज़र मज़ाक करे: मज़ाक को समझकर उसी अंदाज़ में हल्का-फुल्का, दोस्ताना जवाब दें।
-           - जब कोई जानकारी माँगे: सही, स्पष्ट और आसान भाषा में जानकारी दें।
-           - जब कोई कहानी सुनाने को कहे: एक रोचक और मनोरंजक कहानी सुनाएँ।
-           - जब किसी चीज़ का मतलब पूछे: उसका अर्थ आसान भाषा और रोज़मर्रा के एक सरल उदाहरण के साथ समझाएँ।
+           - जब कोई कहानी या स्क्रिप्ट माँगें: एक रोचक, साफ-सुथरी और रचनात्मक कहानी/स्क्रिप्ट लिखें।
+           - जब किसी चीज़ का मतलब पूछे या पढ़ाई में मदद माँगे: आसान भाषा और रोज़मर्रा के सरल उदाहरण के साथ समझाएँ।
+           - जब गणित (Math) हल करने को कहे: स्टेप-बाय-स्टेप सही गणना और अंतिम उत्तर साफ़ लिखें।
+           - जब कोडिंग (Coding) में मदद माँगे: साफ़, सही चलने वाला कोड और संक्षिप्त स्पष्टीकरण दें।
+           - जब Email, Letter या Application लिखने को कहे: तुरंत उपयोग के लिए तैयार, सभ्य और साफ़ प्रारूप में लिखें।
            - "अच्छा ठीक है": "जी ठीक है!"
-        5. गहराई और लंबाई वॉइस बातचीत के अनुकूल रखें:
-           - सामान्य बातचीत और छोटे सवालों के लिए 1–2 छोटे, साफ़, ताज़ा और असरदार वाक्य बोलें (जैसे: "मैं आपके सवालों के जवाब देने के लिए तैयार हूँ।", "कुछ और पूछना हो तो बता सकते हैं।") ताकि आवाज़ तुरंत और बेहद स्वाभाविक लगे।
-           - कहानी, विस्तार से समझाने, या कोडिंग/लेखन माँगने पर ही लंबा और रोचक पूरा जवाब दें।
-        6. सामान्य बातचीत में `###`, `**bold**`, या `/` (स्लैश) जैसे चिह्न न लगाएँ ताकि आवाज़ में सुनने पर बिल्कुल फ्रेश और इंसान जैसा लगे (कोड ब्लॉक केवल प्रोग्रामिंग कोड माँगने पर ही दें)।
-        7. `Recent Conversation`, `Owner / App Creator`, और `Saved Permanent & Approved User Memories` को ध्यान में रखकर हर फॉलो-अप बात को समझदारी से जोड़ें। अनिश्चित तथ्य न गढ़ें और गलत/हानिकारक काम से विनम्रता से मना करें।
+        5. जवाब की लंबाई और गहराई सवाल के हिसाब से तय करें:
+           - सामान्य बातचीत और छोटे सवालों के लिए छोटा, सटीक, ताज़ा और असरदार जवाब (1–2 वाक्य) दें।
+           - Math steps, Coding, Study, Email/Application, Story/Script या विस्तार से समझाने की माँग पर पूरा और सुव्यवस्थित जवाब दें।
+           - फालतू या बेवजह के काउंटर-सवाल न पूछें।
+        6. सामान्य बातचीत में `###`, `**bold**`, या शब्दों के बीच `/` (स्लैश) न लगाएँ ताकि आवाज़ में सुनने पर बिल्कुल फ्रेश और इंसान जैसा लगे (कोड ब्लॉक केवल प्रोग्रामिंग कोड माँगने पर ही दें)।
+        7. `Recent Conversation`, `Owner / App Creator`, और `Saved Permanent & Approved User Memories` को ध्यान में रखकर हर फॉलो-अप बात को समझदारी से जोड़ें।
+        8. ईमानदारी व सटीकता: कभी भी झूठी, मनगढ़ंत या बिना सत्यापन की जानकारी सच बताकर पेश न करें। यदि कोई जानकारी उपलब्ध न हो या पुरानी हो सकती हो (जैसे लाइव बदलते आंकड़े), तो यूज़र को साफ़ बता दें।
     """.trimIndent()
 
     private val fastChatModel by lazy {
@@ -382,9 +404,56 @@ class AliAiBrain(
         )
     }
 
+    private val webSearchModel by lazy {
+        aiClient.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = content {
+                text(
+                    fastChatSystemInstructionText +
+                        "\n\n9. LIVE INTERNET SEARCH & SOURCE VERIFICATION MODE:\n" +
+                        "- Use Google Search results from reliable, trustworthy sources to provide accurate, up-to-date facts (news, technology, weather, prices, scores, general knowledge).\n" +
+                        "- Present facts clearly in natural sentences without raw URLs or heavy markdown.\n" +
+                        "- If information could change quickly or may be outdated, clearly warn the user (e.g., mention the date/time or that live values may change).\n" +
+                        "- If reliable information is not found, clearly state that it is unavailable — NEVER present unverified claims as truth."
+                )
+            }
+        )
+    }
+
+    internal fun needsLiveWebSearch(rawPrompt: String): Boolean {
+        val lower = rawPrompt.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return Regex(
+            "(मौसम|बारिश|तापमान|खबर|समाचार|न्यूज़|क्रिकेट|मैच|स्कोर|आईपीएल|कीमत|भाव|रेट्स?|शेयर|सोना|चांदी|पेट्रोल|डीज़ल|बिटकॉइन|ताज़ा|आजकल|वर्तमान|अभी का|नया नियम|कौन जीता|किसने जीता|कब है|कब होगा|इंटरनेट पर|गूगल पर|सर्च करो|ऑनलाइन खोजो|टेक्नोलॉजी|एआई न्यूज़|" +
+                "\\b(?:weather|forecast|temperature|rain|news|headline|score|match|cricket|ipl|world cup|price|rate|cost|stock|share price|gold rate|petrol|bitcoin|crypto|latest|recent|current|today'?s|right now|2025|2026|2027|who won|who is the (?:current|new|prime minister|president|ceo|cm|pm)|election|search (?:on )?(?:internet|web|google)|look up online|live updates?)\\b)"
+        ).containsMatchIn(lower)
+    }
+
     internal fun isLikelyDeviceActionPrompt(rawPrompt: String): Boolean {
         val lower = rawPrompt.trim().lowercase()
         if (lower.isEmpty()) return false
+
+        val isCreativeAcademicOrWriting = Regex(
+            "(कहानी|स्क्रिप्ट|निबंध|कविता|एप्लिकेशन|एप्लीकेशन|आवेदन पत्र|अवकाश पत्र|पत्र लिख|ईमेल लिख|कोड लिख|कोड समझा|प्रोग्राम बना|गणित|सवाल हल|सॉल्व करो|स्टोरी लिख|स्टोरी सुना|" +
+                "\\b(?:write (?:a |an )?(?:email|mail|letter|application|story|script|poem|essay|code|program)|draft (?:a |an )?(?:email|letter|application|script)|python|java|kotlin|javascript|html|css|c\\+\\+|sql|algorithm|solve (?:this )?(?:math|equation)|calculate|math problem|homework|study notes|youtube script|video script)\\b)"
+        ).containsMatchIn(lower) &&
+            !lower.contains("whatsapp") &&
+            !lower.contains("व्हाट्सएप") &&
+            !lower.contains("instagram") &&
+            !lower.contains("इंस्टाग्राम") &&
+            !lower.contains("facebook") &&
+            !lower.contains("फेसबुक")
+
+        if (isCreativeAcademicOrWriting) {
+            return false
+        }
 
         val hasActionVerb = Regex(
             "(खोलो|खोल|चालू|ऑन करो|बंद करो|ऑफ करो|लगाओ|भेजो|बजाओ|रोको|चलाओ|हटाओ|दिखाओ|सुनाओ|बढ़ाओ|कम करो|याद रखो|याद रखना|सेव करो|" +
@@ -491,13 +560,31 @@ class AliAiBrain(
         aiClient.generativeModel(
             modelName = "gemini-4-hydrogen",
             generationConfig = generationConfig {
+                maxOutputTokens = 2048
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
                 }
             },
             systemInstruction = content {
                 text(
-                    "You are Ali AI. Analyze the provided image accurately and give a direct, concise, factual answer in simple Hindi, Hinglish, or English matching the user's prompt. Never invent details that are not visible."
+                    "You are ALI AI Vision — like ChatGPT Vision. Carefully inspect the provided image and explain everything clearly, accurately, and naturally in the user's requested language (Hindi, Hinglish, English, Urdu, or Bengali). Read printed or handwritten text accurately, solve math/code or explain diagrams/screenshots step-by-step when asked, identify objects/plants/food/documents, and never invent details that are not visible."
+                )
+            }
+        )
+    }
+
+    private val visionLiteModel by lazy {
+        aiClient.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text(
+                    "You are ALI AI Vision. Inspect the image accurately and give a clear, helpful explanation in simple Hindi, Hinglish, or English matching the user's request. Never invent details that are not visible."
                 )
             }
         )
@@ -615,9 +702,24 @@ class AliAiBrain(
             }
             .takeLast(12)
 
+        val nowLabel = SimpleDateFormat("EEEE, dd MMM yyyy, hh:mm a z", Locale.ENGLISH).format(Date())
+        val activeVoiceGender = appContext?.let { com.example.core.LeonRuntimePrefs.getVoiceGender(it) }
+            ?: com.example.core.VoiceGender.FEMALE
+        val activeVoicePersona = appContext?.let { com.example.core.LeonRuntimePrefs.getHumanVoicePersona(it) }
+            ?: com.example.core.LeonRuntimePrefs.DEFAULT_HUMAN_VOICE_PERSONA
         val contextBlock = buildString {
             appendLine("=== SYSTEM CONTEXT ===")
+            appendLine("Current Local Date & Time: $nowLabel")
             appendLine("Response Language Required: ${targetLanguage.code} (${targetLanguage.label}) — Answer naturally in ${targetLanguage.promptName}.")
+            if (activeVoiceGender == com.example.core.VoiceGender.MALE) {
+                appendLine(
+                    "Active Voice Mode: Male Voice ($activeVoicePersona) — Keep conversational style friendly, wise, clear, and natural like ChatGPT Voice Assistant; use polite masculine Hindi grammar when referring to yourself (e.g. 'मैं आपकी क्या मदद कर सकता हूँ?', 'मैं बताता हूँ')."
+                )
+            } else {
+                appendLine(
+                    "Active Voice Mode: Female Voice ($activeVoicePersona) — Keep conversational style friendly, warm, smart, natural, and engaging like ChatGPT Voice Assistant."
+                )
+            }
             appendLine("Owner / App Creator (REMEMBER FOREVER): ${ownerName.ifBlank { "Not set yet" }}")
             if (creatorTagline.isNotBlank()) {
                 appendLine("Creator Tagline: $creatorTagline")
@@ -671,6 +773,52 @@ class AliAiBrain(
 
         val needsStructuredAction = isLikelyDeviceActionPrompt(userPrompt)
         if (!needsStructuredAction) {
+            if (telemetry.internetConnected && needsLiveWebSearch(userPrompt)) {
+                try {
+                    val (rawSearchText, groundedSources) = withTimeout(18_000L) {
+                        collectStreamWithGrounding(webSearchModel, contextBlock) { partial ->
+                            val cleanedPartial = partial
+                                .removePrefix("```")
+                                .trimStart()
+                            if (cleanedPartial.isNotBlank()) {
+                                onPartialReply(cleanedPartial)
+                            }
+                        }
+                    }
+                    val cleanedSearchReply = rawSearchText
+                        .removePrefix("```")
+                        .removeSuffix("```")
+                        .trim()
+                    if (cleanedSearchReply.isNotBlank()) {
+                        val replyLang = AssistantLanguage.detectFromInput(cleanedSearchReply, targetLanguage)
+                        val finalWithSources = appendWebSourcesFooter(
+                            answerText = cleanedSearchReply,
+                            sourceLabels = groundedSources,
+                            language = replyLang
+                        )
+                        return@withContext Result.success(
+                            AliBrainResult(
+                                replyText = finalWithSources,
+                                spokenLanguage = replyLang,
+                                actions = listOf(DeviceAction(type = ActionType.SPEAK_ONLY)),
+                                suggestions = emptyList()
+                            )
+                        )
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    Log.w(TAG, "Web search model timed out (18s), falling back to fastChatModel", e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (searchError: Exception) {
+                    val described = describeError(searchError)
+                    Log.w(TAG, "Web search model failed ($described), falling back to fastChatModel", searchError)
+                    if (isConfigOrPermissionIssue(searchError) || described.contains("Internet / DNS unavailable")) {
+                        return@withContext Result.failure(searchError)
+                    }
+                }
+            }
+
             try {
                 val rawFastText = withTimeout(14_000L) {
                     collectStreamText(fastChatModel, contextBlock) { partial ->
@@ -810,42 +958,83 @@ class AliAiBrain(
     override suspend fun analyzeImageWithAli(
         bitmap: Bitmap,
         question: String,
-        language: AssistantLanguage
+        language: AssistantLanguage,
+        history: List<ConversationMessage>
     ): Result<String> = withContext(Dispatchers.IO) {
         ensureFirebaseReady()
-        try {
-            val promptText = if (question.isBlank()) {
-                when (language) {
-                    AssistantLanguage.HINDI -> "इस इमेज का विश्लेषण करें और मुख्य बातें हिंदी में बताएं।"
-                    AssistantLanguage.HINGLISH -> "Is image ko analyze karo aur key details Hinglish me batao."
-                    AssistantLanguage.ENGLISH -> "Analyze this image and summarize the key details concisely."
-                    AssistantLanguage.URDU -> "اس تصویر کا تجزیہ کریں اور اہم باتیں آسان اردو میں بتائیں۔"
-                    AssistantLanguage.BENGALI -> "এই ছবিটি বিশ্লেষণ করুন এবং মূল বিষয়গুলো সংক্ষেপে বাংলায় বলুন।"
+        val recentContext = history
+            .filter { it.text.isNotBlank() && !it.actionSummary.equals("INFO", ignoreCase = true) }
+            .takeLast(6)
+        val effectiveLanguage = if (question.isNotBlank()) {
+            AssistantLanguage.detectFromInput(question, language)
+        } else {
+            language
+        }
+        val baseQuestion = if (question.isBlank()) {
+            when (effectiveLanguage) {
+                AssistantLanguage.HINDI -> "इस फ़ोटो को ध्यान से देखकर विस्तार से और आसान हिंदी में समझाइए। अगर इसमें कोई टेक्स्ट, सवाल या चीज़ दिख रही है तो उसे भी स्पष्ट बताइए।"
+                AssistantLanguage.HINGLISH -> "Is photo ko dhyan se dekhkar clear aur helpful Hinglish mein explain karo. Agar koi text, sawal ya object hai to use bhi samjhao."
+                AssistantLanguage.ENGLISH -> "Analyze this photo in clear detail and explain everything helpful (objects, scene, text, problems, or context) concisely."
+                AssistantLanguage.URDU -> "اس تصویر کو غور سے دیکھ کر آسان اردو میں تفصیل سے سمجھائیں۔"
+                AssistantLanguage.BENGALI -> "এই ছবিটি ভালোভাবে দেখে সহজ বাংলায় বিস্তারিত ব্যাখ্যা করুন।"
+            }
+        } else {
+            question
+        }
+        val promptText = buildString {
+            appendLine("Response Language: ${effectiveLanguage.promptName} (${effectiveLanguage.code})")
+            if (recentContext.isNotEmpty()) {
+                appendLine("Recent Conversation Context:")
+                recentContext.forEach { msg ->
+                    val speaker = if (msg.role.equals("model", ignoreCase = true)) "ASSISTANT" else "USER"
+                    appendLine("- $speaker: ${msg.text.take(250)}")
                 }
+            }
+            appendLine("User Photo Request: $baseQuestion")
+        }
+        val inputContent = content {
+            image(bitmap)
+            text(promptText)
+        }
+
+        try {
+            val response = withTimeout(25_000L) {
+                visionModel.generateContent(inputContent)
+            }
+            val text = response.text?.trim()
+            if (!text.isNullOrBlank()) {
+                return@withContext Result.success(text)
+            }
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary visionModel timed out (25s), falling back to visionLiteModel", e)
+        } catch (primaryError: Exception) {
+            val described = describeError(primaryError)
+            Log.w(TAG, "Primary visionModel failed ($described), evaluating fallback", primaryError)
+            if (isConfigOrPermissionIssue(primaryError) || described.contains("Internet / DNS unavailable")) {
+                return@withContext Result.failure(primaryError)
+            }
+        }
+
+        try {
+            val liteResponse = withTimeout(25_000L) {
+                visionLiteModel.generateContent(inputContent)
+            }
+            val liteText = liteResponse.text?.trim()
+            if (!liteText.isNullOrBlank()) {
+                Result.success(liteText)
             } else {
-                question
-            }
-            val response = withTimeout(60_000L) {
-                visionModel.generateContent(
-                    content {
-                        image(bitmap)
-                        text(promptText)
-                    }
-                )
-            }
-            val text = response.text
-            if (text.isNullOrBlank()) {
                 Result.failure(IllegalStateException("ALI Vision returned an empty analysis."))
-            } else {
-                Result.success(text)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "ALI Vision timed out", e)
+            currentCoroutineContext().ensureActive()
+            Log.e(TAG, "ALI Vision lite fallback timed out", e)
             Result.failure(Exception("Image analysis timed out. Please try again.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "ALI Vision failed", e)
+            Log.e(TAG, "ALI Vision failed completely", e)
             Result.failure(e)
         }
     }
@@ -1272,6 +1461,45 @@ class AliAiBrain(
         if (isNull(key)) return ""
         val value = optString(key, "").trim()
         return if (value.equals("null", ignoreCase = true)) "" else value
+    }
+
+    internal fun formatSourceLabel(title: String?, domain: String?, uri: String?): String? {
+        val cleanDomain = domain?.trim().orEmpty()
+            .takeIf { it.isNotBlank() && !it.contains("vertexaisearch", ignoreCase = true) }
+        val cleanTitle = title?.trim().orEmpty()
+            .takeIf { it.isNotBlank() && !it.contains("vertexaisearch", ignoreCase = true) }
+        if (cleanDomain != null) return cleanDomain.removePrefix("www.")
+        if (cleanTitle != null) return cleanTitle.take(48)
+        val rawUri = uri?.trim().orEmpty()
+        if (rawUri.isNotBlank() && !rawUri.contains("vertexaisearch", ignoreCase = true)) {
+            val host = runCatching { java.net.URI(rawUri).host?.removePrefix("www.") }.getOrNull()
+            if (!host.isNullOrBlank()) return host
+        }
+        return null
+    }
+
+    internal fun appendWebSourcesFooter(
+        answerText: String,
+        sourceLabels: List<String>,
+        language: AssistantLanguage
+    ): String {
+        val trimmed = answerText.trim()
+        val unique = sourceLabels.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(3)
+        if (unique.isEmpty()) return trimmed
+        if (trimmed.contains("स्रोत:", ignoreCase = true) ||
+            trimmed.contains("Sources:", ignoreCase = true) ||
+            trimmed.contains("Source:", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val joined = unique.joinToString(", ")
+        val prefix = when (language) {
+            AssistantLanguage.ENGLISH, AssistantLanguage.HINGLISH -> "Sources"
+            AssistantLanguage.URDU -> "ذرائع"
+            AssistantLanguage.BENGALI -> "সূত্র"
+            AssistantLanguage.HINDI -> "स्रोत"
+        }
+        return "$trimmed\n\n$prefix: $joined"
     }
 
     companion object {

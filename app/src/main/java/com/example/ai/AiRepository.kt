@@ -44,7 +44,8 @@ interface AiRepository {
     suspend fun analyzeImageWithAli(
         bitmap: Bitmap,
         question: String,
-        language: AssistantLanguage
+        language: AssistantLanguage,
+        history: List<ConversationMessage> = emptyList()
     ): Result<String>
 
     suspend fun analyzePhysicalEnvironment(
@@ -180,7 +181,8 @@ class LocalSampleAiRepository : AiRepository {
     override suspend fun analyzeImageWithAli(
         bitmap: Bitmap,
         question: String,
-        language: AssistantLanguage
+        language: AssistantLanguage,
+        history: List<ConversationMessage>
     ): Result<String> {
         val hint = if (question.isNotBlank()) " (सवाल: ${question.take(40)})" else ""
         val reply = if (language == AssistantLanguage.ENGLISH) {

@@ -105,15 +105,48 @@ interface TaskDao {
 }
 
 @Dao
+interface ChatSessionDao {
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAtMillis DESC")
+    fun observeSessions(): Flow<List<ChatSession>>
+
+    @Query("SELECT * FROM chat_sessions ORDER BY updatedAtMillis DESC")
+    suspend fun getSessionsOnce(): List<ChatSession>
+
+    @Query("SELECT * FROM chat_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getSessionById(sessionId: String): ChatSession?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: ChatSession)
+
+    @Query("UPDATE chat_sessions SET title = :title, updatedAtMillis = :updatedAt WHERE id = :sessionId")
+    suspend fun updateTitle(sessionId: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE chat_sessions SET updatedAtMillis = :updatedAt WHERE id = :sessionId")
+    suspend fun touchSession(sessionId: String, updatedAt: Long)
+
+    @Query("DELETE FROM chat_sessions WHERE id = :sessionId")
+    suspend fun deleteSessionById(sessionId: String)
+}
+
+@Dao
 interface ConversationDao {
     @Query("SELECT * FROM (SELECT * FROM conversations ORDER BY createdAtMillis DESC, id DESC LIMIT 50) ORDER BY createdAtMillis ASC, id ASC")
     fun observeRecentConversations(): Flow<List<ConversationMessage>>
 
+    @Query("SELECT * FROM (SELECT * FROM conversations WHERE sessionId = :sessionId ORDER BY createdAtMillis DESC, id DESC LIMIT 100) ORDER BY createdAtMillis ASC, id ASC")
+    fun observeConversationsBySession(sessionId: String): Flow<List<ConversationMessage>>
+
     @Query("SELECT * FROM (SELECT * FROM conversations ORDER BY createdAtMillis DESC, id DESC LIMIT 20) ORDER BY createdAtMillis ASC, id ASC")
     suspend fun getRecentConversationsOnce(): List<ConversationMessage>
 
+    @Query("SELECT * FROM (SELECT * FROM conversations WHERE sessionId = :sessionId ORDER BY createdAtMillis DESC, id DESC LIMIT 24) ORDER BY createdAtMillis ASC, id ASC")
+    suspend fun getRecentConversationsBySessionOnce(sessionId: String): List<ConversationMessage>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: ConversationMessage)
+
+    @Query("DELETE FROM conversations WHERE sessionId = :sessionId")
+    suspend fun deleteBySession(sessionId: String)
 
     @Query("DELETE FROM conversations")
     suspend fun clearAll()
@@ -125,9 +158,10 @@ interface ConversationDao {
         MemoryItem::class,
         AutomationRoutine::class,
         DailyTask::class,
-        ConversationMessage::class
+        ConversationMessage::class,
+        ChatSession::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(LeonTypeConverters::class)
@@ -137,6 +171,7 @@ abstract class LeonDatabase : RoomDatabase() {
     abstract fun routineDao(): RoutineDao
     abstract fun taskDao(): TaskDao
     abstract fun conversationDao(): ConversationDao
+    abstract fun chatSessionDao(): ChatSessionDao
 
     companion object {
         private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
@@ -179,6 +214,24 @@ abstract class LeonDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chat_sessions` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`createdAtMillis` INTEGER NOT NULL, " +
+                        "`updatedAtMillis` INTEGER NOT NULL)"
+                )
+                addColumnIfMissing(db, "conversations", "sessionId", "TEXT NOT NULL DEFAULT 'default'")
+                val now = System.currentTimeMillis()
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `chat_sessions` (`id`, `title`, `createdAtMillis`, `updatedAtMillis`) " +
+                        "VALUES ('default', 'Main Chat', $now, $now)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: LeonDatabase? = null
 
@@ -189,7 +242,7 @@ abstract class LeonDatabase : RoomDatabase() {
                     LeonDatabase::class.java,
                     "leon_ai_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

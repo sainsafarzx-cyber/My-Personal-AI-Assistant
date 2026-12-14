@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.core.LeonRuntimePrefs
+import com.example.core.VoiceGender
 import com.example.data.AssistantLanguage
 import com.example.media.LeonMusicEngine
 import com.example.service.VoiceOrbState
@@ -122,7 +123,7 @@ object HumanNeuralVoiceEngine {
         val formattedText = formatForNaturalDelivery(cleanedText, language).take(MAX_NEURAL_TEXT_CHARS)
         if (formattedText.isEmpty()) return false
         val persona = personaOverride
-            ?.takeIf { it in LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS }
+            ?.takeIf { it in LeonRuntimePrefs.ALL_SUPPORTED_HUMAN_VOICE_PERSONAS }
             ?: LeonRuntimePrefs.getHumanVoicePersona(ctx)
         val cacheKey = buildCacheKey(persona, language.code, formattedText)
         val hasCached = synchronized(cacheLock) { audioCache.containsKey(cacheKey) }
@@ -137,17 +138,25 @@ object HumanNeuralVoiceEngine {
         if (!prewarmStarted.compareAndSet(false, true)) {
             return
         }
-        val persona = LeonRuntimePrefs.getHumanVoicePersona(ctx)
+        prewarmCommonPhrasesForPersona(ctx, LeonRuntimePrefs.getHumanVoicePersona(ctx))
+    }
+
+    fun prewarmCommonPhrasesForPersona(context: Context, persona: String) {
+        val ctx = context.applicationContext
+        if (persona !in LeonRuntimePrefs.ALL_SUPPORTED_HUMAN_VOICE_PERSONAS) return
+        if (!LeonRuntimePrefs.isHumanNeuralVoiceEnabled(ctx) || !isNetworkConnected(ctx)) {
+            return
+        }
         val commonCues = listOf(
-            "जी, बताइए।",
-            "मैं आपके सवालों के जवाब देने के लिए तैयार हूँ।"
+            AssistantLanguage.HINDI to "जी, बताइए।",
+            AssistantLanguage.ENGLISH to "How can I help you today?"
         )
         engineScope.launch {
             runCatching {
                 com.example.core.ensureFirebaseAndAppCheckInitialized(ctx)
-                for (cue in commonCues) {
-                    val formatted = formatForNaturalDelivery(cue, AssistantLanguage.HINDI)
-                    val cacheKey = buildCacheKey(persona, AssistantLanguage.HINDI.code, formatted)
+                for ((lang, cue) in commonCues) {
+                    val formatted = formatForNaturalDelivery(cue, lang)
+                    val cacheKey = buildCacheKey(persona, lang.code, formatted)
                     val alreadyCached = synchronized(cacheLock) { audioCache.containsKey(cacheKey) }
                     if (!alreadyCached && isNetworkConnected(ctx)) {
                         val decoded = runCatching {
@@ -180,13 +189,14 @@ object HumanNeuralVoiceEngine {
         if (formattedText.isEmpty()) return false
 
         val persona = personaOverride
-            ?.takeIf { it in LeonRuntimePrefs.SUPPORTED_HUMAN_VOICE_PERSONAS }
+            ?.takeIf { it in LeonRuntimePrefs.ALL_SUPPORTED_HUMAN_VOICE_PERSONAS }
             ?: LeonRuntimePrefs.getHumanVoicePersona(ctx)
+        val voiceGender: VoiceGender = LeonRuntimePrefs.voiceGenderForPersona(persona)
         val cacheKey = buildCacheKey(persona, language.code, formattedText)
         val cached = synchronized(cacheLock) { audioCache[cacheKey] }
 
         if (cached == null && !isNetworkConnected(ctx)) {
-            _activeVoiceStatus.value = "Offline TTS (${language.label})"
+            _activeVoiceStatus.value = "Offline ${voiceGender.label} (${language.label})"
             return false
         }
 
@@ -194,7 +204,7 @@ object HumanNeuralVoiceEngine {
         cancelPlaybackOnly()
 
         _isSpeaking.value = true
-        _activeVoiceStatus.value = "Preparing $persona • ${language.label}..."
+        _activeVoiceStatus.value = "Preparing $persona (${voiceGender.label}) • ${language.label}..."
         mainHandler.post {
             LeonMusicEngine.setTtsSpeaking(true)
             VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
@@ -213,7 +223,7 @@ object HumanNeuralVoiceEngine {
                 if (audio == null || audio.pcmBytes.isEmpty()) {
                     if (sessionCounter.get() == sessionId) {
                         _isSpeaking.value = false
-                        _activeVoiceStatus.value = "Fallback Offline Voice (${language.label})"
+                        _activeVoiceStatus.value = "Fallback Offline ${voiceGender.label} (${language.label})"
                         mainHandler.post {
                             if (sessionCounter.get() == sessionId) {
                                 finishAudioSessionUiOnly(ctx)
@@ -225,7 +235,7 @@ object HumanNeuralVoiceEngine {
                 }
 
                 if (sessionCounter.get() != sessionId) return@launch
-                _activeVoiceStatus.value = "Neural HD • $persona • ${language.label}"
+                _activeVoiceStatus.value = "Neural HD • $persona (${voiceGender.label}) • ${language.label}"
                 playPcmAudioTrack(
                     context = ctx,
                     audio = audio,

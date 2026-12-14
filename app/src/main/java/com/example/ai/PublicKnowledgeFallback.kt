@@ -84,8 +84,15 @@ object PublicKnowledgeFallback {
             else -> AssistantLanguage.HINDI
         }
 
+        val sourceLabel = when (answer.second) {
+            "en" -> "Source: Wikipedia"
+            "ur" -> "ماخذ: Wikipedia"
+            "bn" -> "সূত্র: Wikipedia"
+            else -> "स्रोत: Wikipedia"
+        }
+
         AliBrainResult(
-            replyText = "$replyPrefix${answer.first}",
+            replyText = "$replyPrefix${answer.first}\n\n$sourceLabel",
             spokenLanguage = spokenLang,
             actions = listOf(DeviceAction(ActionType.SPEAK_ONLY)),
             suggestions = emptyList()

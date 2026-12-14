@@ -153,6 +153,15 @@ data class DailyTask(
 )
 
 @Immutable
+@Entity(tableName = "chat_sessions")
+data class ChatSession(
+    @PrimaryKey val id: String,
+    val title: String = "New Chat",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Immutable
 @Entity(tableName = "conversations")
 data class ConversationMessage(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -160,8 +169,13 @@ data class ConversationMessage(
     val text: String = "",
     val language: String = AssistantLanguage.HINDI.code,
     val actionSummary: String = "",
-    val createdAtMillis: Long = System.currentTimeMillis()
-)
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val sessionId: String = DEFAULT_SESSION_ID
+) {
+    companion object {
+        const val DEFAULT_SESSION_ID = "default"
+    }
+}
 
 enum class ActionType {
     SPEAK_ONLY,

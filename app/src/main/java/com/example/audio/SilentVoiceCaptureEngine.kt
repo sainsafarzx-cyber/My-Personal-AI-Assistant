@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
@@ -30,12 +31,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -397,6 +400,123 @@ object SilentVoiceCaptureEngine {
         return null
     }
 
+    @SuppressLint("MissingPermission")
+    private fun createBargeInAudioRecordSafely(): AudioRecord? {
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(FRAME_SAMPLES * 4)
+
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (src in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    src,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            }
+            runCatching { candidate?.release() }
+        }
+        return null
+    }
+
+    /**
+     * Monitors the mic while ALI AI is speaking aloud, using `VOICE_COMMUNICATION` +
+     * hardware `AcousticEchoCanceler` (when available) so speaker echo is suppressed while
+     * deliberate user barge-in speech returns `true` immediately.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun waitForSpeechBargeIn(
+        context: Context,
+        shouldContinue: () -> Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val ctx = context.applicationContext
+        if (!hasMicPermission(ctx) || !shouldContinue()) {
+            return@withContext false
+        }
+
+        var recorder: AudioRecord? = null
+        var aec: AcousticEchoCanceler? = null
+        try {
+            recorder = createBargeInAudioRecordSafely() ?: return@withContext false
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = runCatching {
+                    AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }.getOrNull()
+            }
+
+            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                return@withContext false
+            }
+
+            val frame = ShortArray(FRAME_SAMPLES)
+            var warmupFrames = 0
+            var calibrationSamples = 0
+            var calibrationPeak = 0.0
+            var noiseFloorRms = 320.0
+            var consecutiveHotFrames = 0
+
+            while (isActive && shouldContinue()) {
+                val read = recorder.read(frame, 0, frame.size)
+                if (read <= 0) {
+                    delay(30L)
+                    continue
+                }
+                if (warmupFrames < 3) {
+                    warmupFrames++
+                    continue
+                }
+                val rms = computeRms(frame, read)
+                if (calibrationSamples < 4) {
+                    calibrationSamples++
+                    if (rms > calibrationPeak) {
+                        calibrationPeak = rms
+                    }
+                    noiseFloorRms = calibrationPeak.coerceIn(120.0, 2600.0)
+                    continue
+                }
+
+                val (triggerThreshold, requiredFrames) = computeBargeInThresholds(noiseFloorRms)
+                if (rms > triggerThreshold) {
+                    consecutiveHotFrames++
+                    if (consecutiveHotFrames >= requiredFrames ||
+                        (rms > triggerThreshold * 1.45 && consecutiveHotFrames >= (requiredFrames - 1).coerceAtLeast(2))
+                    ) {
+                        return@withContext true
+                    }
+                } else {
+                    consecutiveHotFrames = 0
+                    noiseFloorRms = ((noiseFloorRms * 0.85) + (rms * 0.15)).coerceIn(120.0, 2600.0)
+                }
+            }
+            false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Barge-in voice monitor ended safely", e)
+            false
+        } finally {
+            runCatching { aec?.enabled = false }
+            runCatching { aec?.release() }
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+        }
+    }
+
     private suspend fun transcribeAudioWithGemini(
         wavBytes: ByteArray,
         preferredLocaleTag: String
@@ -541,6 +661,12 @@ object SilentVoiceCaptureEngine {
         val trigger = maxOf(260.0, noiseFloorRms * 1.85)
         val sustain = maxOf(190.0, noiseFloorRms * 1.45)
         return trigger to sustain
+    }
+
+    internal fun computeBargeInThresholds(noiseFloorRms: Double): Pair<Double, Int> {
+        val clampedFloor = noiseFloorRms.coerceAtLeast(0.0)
+        val trigger = maxOf(880.0, clampedFloor * 2.55)
+        return trigger to 4
     }
 
     private fun computeRms(samples: ShortArray, count: Int): Double {

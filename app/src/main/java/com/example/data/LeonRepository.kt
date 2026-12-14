@@ -15,6 +15,7 @@ class LeonRepository(
     private val routineDao = database.routineDao()
     private val taskDao = database.taskDao()
     private val conversationDao = database.conversationDao()
+    private val chatSessionDao = database.chatSessionDao()
 
     private val identityPrefs by lazy {
         appContext?.applicationContext?.getSharedPreferences(CREATOR_PREFS_NAME, Context.MODE_PRIVATE)
@@ -374,31 +375,51 @@ class LeonRepository(
         }
     }
 
-    // --- CONVERSATIONS ---
+    // --- CONVERSATIONS & CHAT SESSIONS ---
 
-    fun observeConversations(): Flow<List<ConversationMessage>> =
-        conversationDao.observeRecentConversations()
+    fun observeChatSessions(): Flow<List<ChatSession>> =
+        chatSessionDao.observeSessions()
 
-    suspend fun addConversationMessage(
-        role: String,
-        text: String,
-        language: AssistantLanguage,
-        actionSummary: String = ""
-    ): Result<Unit> {
-        val cleanText = text.trim().take(4000)
-        val cleanSummary = actionSummary.trim().take(400)
-        val safeRole = if (role == "model") "model" else "user"
+    suspend fun getChatSessionsOnce(): List<ChatSession> =
+        chatSessionDao.getSessionsOnce()
+
+    suspend fun ensureSessionExists(
+        sessionId: String,
+        defaultTitle: String = "New Chat"
+    ): ChatSession {
+        val cleanId = sessionId.trim().ifBlank { ConversationMessage.DEFAULT_SESSION_ID }
+        val existing = chatSessionDao.getSessionById(cleanId)
+        if (existing != null) return existing
+        val now = System.currentTimeMillis()
+        val created = ChatSession(
+            id = cleanId,
+            title = defaultTitle,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        chatSessionDao.upsertSession(created)
+        return created
+    }
+
+    suspend fun createChatSession(
+        title: String = "New Chat",
+        sessionId: String = java.util.UUID.randomUUID().toString()
+    ): ChatSession {
+        val now = System.currentTimeMillis()
+        val session = ChatSession(
+            id = sessionId,
+            title = title.trim().ifBlank { "New Chat" }.take(60),
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        chatSessionDao.upsertSession(session)
+        return session
+    }
+
+    suspend fun deleteChatSession(sessionId: String): Result<Unit> {
         return try {
-            require(cleanText.isNotEmpty())
-            conversationDao.insertMessage(
-                ConversationMessage(
-                    role = safeRole,
-                    text = cleanText,
-                    language = language.code,
-                    actionSummary = cleanSummary,
-                    createdAtMillis = System.currentTimeMillis()
-                )
-            )
+            conversationDao.deleteBySession(sessionId)
+            chatSessionDao.deleteSessionById(sessionId)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -407,9 +428,71 @@ class LeonRepository(
         }
     }
 
-    suspend fun clearConversations(): Result<Unit> {
+    fun observeConversations(): Flow<List<ConversationMessage>> =
+        conversationDao.observeRecentConversations()
+
+    fun observeConversationsForSession(sessionId: String): Flow<List<ConversationMessage>> =
+        conversationDao.observeConversationsBySession(
+            sessionId.trim().ifBlank { ConversationMessage.DEFAULT_SESSION_ID }
+        )
+
+    suspend fun getRecentConversationsForSessionOnce(sessionId: String): List<ConversationMessage> =
+        conversationDao.getRecentConversationsBySessionOnce(
+            sessionId.trim().ifBlank { ConversationMessage.DEFAULT_SESSION_ID }
+        )
+
+    suspend fun addConversationMessage(
+        role: String,
+        text: String,
+        language: AssistantLanguage,
+        actionSummary: String = "",
+        sessionId: String = ConversationMessage.DEFAULT_SESSION_ID
+    ): Result<Unit> {
+        val cleanText = text.trim().take(4000)
+        val cleanSummary = actionSummary.trim().take(400)
+        val safeRole = if (role == "model") "model" else "user"
+        val cleanSessionId = sessionId.trim().ifBlank { ConversationMessage.DEFAULT_SESSION_ID }
         return try {
-            conversationDao.clearAll()
+            require(cleanText.isNotEmpty())
+            val now = System.currentTimeMillis()
+            val session = ensureSessionExists(cleanSessionId)
+            conversationDao.insertMessage(
+                ConversationMessage(
+                    role = safeRole,
+                    text = cleanText,
+                    language = language.code,
+                    actionSummary = cleanSummary,
+                    createdAtMillis = now,
+                    sessionId = cleanSessionId
+                )
+            )
+            if (safeRole == "user" && (session.title == "New Chat" || session.title == "Main Chat")) {
+                val derivedTitle = cleanText
+                    .replace(Regex("^\\[(?:Photo(?: attached for Vision)?|फ़ोटो)\\]\\s*"), "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(42)
+                    .ifBlank { "New Chat" }
+                chatSessionDao.updateTitle(cleanSessionId, derivedTitle, now)
+            } else {
+                chatSessionDao.touchSession(cleanSessionId, now)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearConversations(sessionId: String? = null): Result<Unit> {
+        return try {
+            if (sessionId.isNullOrBlank()) {
+                conversationDao.clearAll()
+            } else {
+                conversationDao.deleteBySession(sessionId)
+                chatSessionDao.updateTitle(sessionId, "New Chat", System.currentTimeMillis())
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

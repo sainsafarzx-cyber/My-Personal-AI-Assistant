@@ -93,11 +93,15 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_PROCESSING_DONE = "com.example.action.PROCESSING_DONE"
         const val ACTION_EMERGENCY_STOP = "com.example.action.EMERGENCY_STOP"
         const val ACTION_STOP_VOICE_ONLY = "com.example.action.STOP_VOICE_ONLY"
+        const val ACTION_STOP_SPEECH_ONLY = "com.example.action.STOP_SPEECH_ONLY"
         const val ACTION_SET_LOCK_SCREEN_MODE = "com.example.action.SET_LOCK_SCREEN_MODE"
         const val ACTION_READ_LOCKSCREEN_ALERTS = "com.example.action.READ_LOCKSCREEN_ALERTS"
         const val ACTION_TOGGLE_MUSIC = "com.example.action.TOGGLE_MUSIC"
         const val ACTION_CONTROL_MUSIC = "com.example.action.CONTROL_MUSIC"
         const val ACTION_START_TIMER_BACKGROUND = "com.example.action.START_TIMER_BACKGROUND"
+
+        @Volatile
+        private var serviceSpeechActive: Boolean = false
 
         const val EXTRA_SPEAK_TEXT = "extra_speak_text"
         const val EXTRA_LANGUAGE_CODE = "extra_language_code"
@@ -285,6 +289,16 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             startServiceSafe(context, intent)
         }
 
+        fun stopActiveSpeechOnly(context: Context) {
+            if (!VoiceServiceBridge.alwaysReadyRunning.value && !serviceSpeechActive) {
+                return
+            }
+            val intent = Intent(context, LeonVoiceService::class.java).apply {
+                action = ACTION_STOP_SPEECH_ONLY
+            }
+            startServiceSafe(context, intent)
+        }
+
         private fun startForegroundSafe(context: Context, intent: Intent) {
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -308,6 +322,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     private var backgroundAiJob: Job? = null
     private var backgroundTimerJob: Job? = null
     private var vadJob: Job? = null
+    private var bargeInJob: Job? = null
 
     private val repository by lazy {
         LeonRepository(LeonDatabase.getInstance(applicationContext), applicationContext)
@@ -641,11 +656,13 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 LeonRuntimePrefs.setAlwaysReadyActive(applicationContext, false)
                 LeonRuntimePrefs.setContinuousModeActive(applicationContext, false)
                 cancelRestartAlarm(applicationContext)
+                stopBargeInMonitor()
                 pendingSpeechQueue.clear()
                 cancelListenTimers()
                 mainHandler.removeCallbacks(ttsWatchdogRunnable)
                 stopRecognizerInternal()
                 tts?.stop()
+                serviceSpeechActive = false
                 LeonMusicEngine.setTtsSpeaking(false)
                 VoiceServiceBridge.setContinuousConversationActive(false)
                 VoiceServiceBridge.setRunning(false)
@@ -657,6 +674,22 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     stopSelf()
                 } else {
                     promoteOrUpdateMediaNotification()
+                }
+            }
+
+            ACTION_STOP_SPEECH_ONLY -> {
+                stopBargeInMonitor()
+                backgroundAiJob?.cancel()
+                backgroundAiJob = null
+                pendingSpeechQueue.clear()
+                mainHandler.removeCallbacks(ttsWatchdogRunnable)
+                HumanNeuralVoiceEngine.stop()
+                tts?.stop()
+                serviceSpeechActive = false
+                LeonMusicEngine.setTtsSpeaking(false)
+                if (!shouldStaySticky()) {
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
             }
 
@@ -863,6 +896,55 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     private fun stopSilentVad() {
         vadJob?.cancel()
         vadJob = null
+    }
+
+    private fun stopBargeInMonitor() {
+        bargeInJob?.cancel()
+        bargeInJob = null
+    }
+
+    private fun maybeStartBackgroundBargeIn() {
+        if (!alwaysReadyMode || !hasMicPermission()) return
+        if (!awaitingActiveCommand && !VoiceServiceBridge.continuousConversationActive.value) return
+        if (VoiceServiceBridge.foregroundUiActive.value || VoiceServiceBridge.foregroundMicActive.value || isAudioInCall()) {
+            return
+        }
+        if (bargeInJob?.isActive == true) return
+
+        bargeInJob = serviceScope.launch {
+            delay(220L)
+            val interrupted = SilentVoiceCaptureEngine.waitForSpeechBargeIn(applicationContext) {
+                isActive &&
+                    alwaysReadyMode &&
+                    !VoiceServiceBridge.foregroundUiActive.value &&
+                    !VoiceServiceBridge.foregroundMicActive.value &&
+                    (HumanNeuralVoiceEngine.isSpeaking.value ||
+                        serviceSpeechActive ||
+                        tts?.isSpeaking == true ||
+                        VoiceServiceBridge.orbState.value == VoiceOrbState.SPEAKING)
+            }
+            if (interrupted &&
+                isActive &&
+                alwaysReadyMode &&
+                !VoiceServiceBridge.foregroundUiActive.value &&
+                !VoiceServiceBridge.foregroundMicActive.value
+            ) {
+                mainHandler.post {
+                    mainHandler.removeCallbacks(ttsWatchdogRunnable)
+                    pendingSpeechQueue.clear()
+                    backgroundAiJob?.cancel()
+                    backgroundAiJob = null
+                    HumanNeuralVoiceEngine.stop()
+                    tts?.stop()
+                    serviceSpeechActive = false
+                    LeonMusicEngine.setTtsSpeaking(false)
+                    awaitingActiveCommand = true
+                    VoiceServiceBridge.setOrbState(VoiceOrbState.ACTIVE_LISTENING)
+                    bypassVadOnce = true
+                    startListeningInternal()
+                }
+            }
+        }
     }
 
     private fun cancelListenTimers() {
@@ -1877,18 +1959,24 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 language = language,
                 speed = speechSpeed,
                 onPlaybackStarted = {
+                    serviceSpeechActive = true
                     LeonMusicEngine.setTtsSpeaking(true)
                     VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
                     val neuralWatchdogMs = (cleanedText.length * 140L).coerceIn(TTS_WATCHDOG_MS, 45_000L)
                     mainHandler.removeCallbacks(ttsWatchdogRunnable)
                     mainHandler.postDelayed(ttsWatchdogRunnable, neuralWatchdogMs)
+                    maybeStartBackgroundBargeIn()
                 },
                 onFinished = {
+                    serviceSpeechActive = false
+                    stopBargeInMonitor()
                     mainHandler.removeCallbacks(ttsWatchdogRunnable)
                     LeonMusicEngine.setTtsSpeaking(false)
                     recoverOrbAfterSpeechFailure()
                 },
                 onFallbackToLocalTts = {
+                    serviceSpeechActive = false
+                    stopBargeInMonitor()
                     speakViaServiceTts(cleanedText, language, queueMode, forceEnglishPhonetic = false)
                 }
             )
@@ -1921,6 +2009,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             return
         }
         SilentSpeechAudioGate.forceUnmuteBeforeSpeech(applicationContext)
+        serviceSpeechActive = true
         LeonMusicEngine.setTtsSpeaking(true)
         VoiceServiceBridge.setOrbState(VoiceOrbState.SPEAKING)
 
@@ -1936,10 +2025,11 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         lastSpokenRawText = cleanedText
         lastSpokenWasPhoneticFallback = forceEnglishPhonetic
 
+        val voiceGender = LeonRuntimePrefs.getVoiceGender(applicationContext)
         val selection = if (forceEnglishPhonetic) {
-            LeonSpeaker.selectAvailableLocaleWithProfile(engine, AssistantLanguage.ENGLISH)
+            LeonSpeaker.selectAvailableLocaleWithProfile(engine, AssistantLanguage.ENGLISH, voiceGender)
         } else {
-            LeonSpeaker.selectAvailableLocaleWithProfile(engine, language)
+            LeonSpeaker.selectAvailableLocaleWithProfile(engine, language, voiceGender)
         }
         val chosenLocale = selection.locale
         val spokenText = if ((forceEnglishPhonetic || !chosenLocale.language.equals("hi", ignoreCase = true)) &&
@@ -1955,7 +2045,12 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         mainHandler.postDelayed(ttsWatchdogRunnable, dynamicWatchdogMs)
 
         val basePitch = LeonRuntimePrefs.getVoicePitch(applicationContext)
-        val effectivePitch = LeonSpeaker.resolveEffectivePitch(basePitch, selection.confirmedFemaleVoice)
+        val confirmedMatch = if (voiceGender == com.example.core.VoiceGender.MALE) {
+            selection.confirmedMaleVoice
+        } else {
+            selection.confirmedFemaleVoice
+        }
+        val effectivePitch = LeonSpeaker.resolveEffectivePitchForGender(basePitch, voiceGender, confirmedMatch)
         val effectiveRate = LeonSpeaker.resolveEffectiveSpeechRate(speechSpeed)
         runCatching { engine.setPitch(effectivePitch) }
         runCatching { engine.setSpeechRate(effectiveRate) }
@@ -1967,7 +2062,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 "leon_utt_${System.currentTimeMillis()}"
             )
         }.getOrDefault(TextToSpeech.ERROR)
-        if (speakStatus != TextToSpeech.SUCCESS) {
+        if (speakStatus == TextToSpeech.SUCCESS) {
+            maybeStartBackgroundBargeIn()
+        } else {
             Log.w(TAG, "TextToSpeech.speak returned status=$speakStatus")
             handleServiceTtsFailure()
         }
@@ -1987,6 +2084,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 forceEnglishPhonetic = true
             )
         } else {
+            serviceSpeechActive = false
+            stopBargeInMonitor()
             mainHandler.removeCallbacks(ttsWatchdogRunnable)
             LeonMusicEngine.setTtsSpeaking(false)
             recoverOrbAfterSpeechFailure()
@@ -1994,6 +2093,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun recoverOrbAfterSpeechFailure() {
+        serviceSpeechActive = false
+        stopBargeInMonitor()
         mainHandler.removeCallbacks(ttsWatchdogRunnable)
         LeonMusicEngine.setTtsSpeaking(false)
         if (VoiceServiceBridge.foregroundMicActive.value ||
@@ -2159,9 +2260,11 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
         cancelListenTimers()
         mainHandler.removeCallbacks(ttsWatchdogRunnable)
         stopRecognizerInternal()
+        stopBargeInMonitor()
         HumanNeuralVoiceEngine.stop()
         tts?.stop()
         tts?.shutdown()
+        serviceSpeechActive = false
         LeonMusicEngine.setTtsSpeaking(false)
         LeonMusicEngine.stopOrPause(applicationContext, stopCompletely = true)
         releaseWakeLock()

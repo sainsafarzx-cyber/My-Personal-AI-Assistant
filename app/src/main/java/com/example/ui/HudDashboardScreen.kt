@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
@@ -186,11 +187,14 @@ fun HudDashboardScreen(
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val pendingMemoryProposal by viewModel.pendingMemoryProposal.collectAsStateWithLifecycle()
     val latestHumanReflection by viewModel.latestHumanReflection.collectAsStateWithLifecycle()
+    val selectedVoiceGender by viewModel.selectedVoiceGender.collectAsStateWithLifecycle()
+    val latestVoiceGender by rememberUpdatedState(selectedVoiceGender)
 
     val prefs = (prefsState as? UiState.Success)?.data
     val ownerName = prefs?.ownerName.orEmpty().trim()
 
     var pendingPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val preferredLocaleTag = prefs?.let { AssistantLanguage.fromCode(it.defaultLanguage).localeTag } ?: "hi-IN"
     val latestPreferredLocaleTag by rememberUpdatedState(preferredLocaleTag)
@@ -272,7 +276,12 @@ fun HudDashboardScreen(
             if (preferOffline || !latestInternetConnected) {
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "बोलिए बॉस — ALI AI सुन रही है...")
+            val listenPrompt = if (latestVoiceGender == com.example.core.VoiceGender.MALE) {
+                "बोलिए बॉस — ALI AI सुन रहा है..."
+            } else {
+                "बोलिए बॉस — ALI AI सुन रही है..."
+            }
+            putExtra(RecognizerIntent.EXTRA_PROMPT, listenPrompt)
         }
         if (speechIntent.resolveActivity(context.packageManager) != null) {
             speechIntentLauncher.launch(speechIntent)
@@ -655,6 +664,69 @@ fun HudDashboardScreen(
         }
     }
 
+    LaunchedEffect(
+        continuousConversationActive,
+        alwaysReadyRunning,
+        isSpeaking,
+        isThinking,
+        isFgListening,
+        pendingConfirmation,
+        foregroundUiActive
+    ) {
+        if (!continuousConversationActive ||
+            alwaysReadyRunning ||
+            !isSpeaking ||
+            isThinking ||
+            isFgListening ||
+            pendingConfirmation != null ||
+            !foregroundUiActive
+        ) {
+            return@LaunchedEffect
+        }
+
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) return@LaunchedEffect
+
+        delay(220L)
+        if (!isActive ||
+            !latestContinuousActive ||
+            latestAlwaysReadyRunning ||
+            !viewModel.isSpeaking.value ||
+            viewModel.isThinking.value ||
+            latestIsFgListening ||
+            latestPendingConfirmation != null
+        ) {
+            return@LaunchedEffect
+        }
+
+        val interrupted = SilentVoiceCaptureEngine.waitForSpeechBargeIn(context) {
+            isActive &&
+                latestContinuousActive &&
+                !latestAlwaysReadyRunning &&
+                viewModel.isSpeaking.value &&
+                !viewModel.isThinking.value &&
+                !latestIsFgListening &&
+                latestPendingConfirmation == null
+        }
+
+        if (interrupted &&
+            isActive &&
+            latestContinuousActive &&
+            !latestAlwaysReadyRunning &&
+            !latestIsFgListening &&
+            latestPendingConfirmation == null
+        ) {
+            viewModel.interruptSpeechForBargeIn()
+            startRecognizerSession(
+                preferOffline = !latestInternetConnected,
+                prewarmedSpeechDetected = true
+            )
+        }
+    }
+
     val oneTimeBatchPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -675,40 +747,58 @@ fun HudDashboardScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val source = ImageDecoder.createSource(context.contentResolver, uri)
-                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                        val maxDim = maxOf(info.size.width, info.size.height)
-                        if (maxDim > 1280) {
-                            val scale = 1280f / maxDim.toFloat()
-                            decoder.setTargetSize(
-                                (info.size.width * scale).toInt().coerceAtLeast(1),
-                                (info.size.height * scale).toInt().coerceAtLeast(1)
-                            )
-                        }
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val decoded = MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
-                    val maxDim = maxOf(decoded.width, decoded.height)
-                    if (maxDim > 1280) {
-                        val scale = 1280f / maxDim.toFloat()
-                        Bitmap.createScaledBitmap(
-                            decoded,
-                            (decoded.width * scale).toInt().coerceAtLeast(1),
-                            (decoded.height * scale).toInt().coerceAtLeast(1),
-                            true
-                        )
-                    } else {
-                        decoded
-                    }
+            decodeSampledBitmapFromUri(context, uri)
+                .onSuccess { rawBitmap -> pendingPhotoBitmap = rawBitmap }
+                .onFailure { e ->
+                    viewModel.reportError(e.localizedMessage ?: "Unable to open selected photo.")
                 }
-                pendingPhotoBitmap = rawBitmap
-            } catch (e: Exception) {
-                viewModel.reportError(e.localizedMessage ?: "Unable to open selected photo.")
+        }
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) {
+            decodeSampledBitmapFromUri(context, uri)
+                .onSuccess { rawBitmap -> pendingPhotoBitmap = rawBitmap }
+                .onFailure { e ->
+                    viewModel.reportError(e.localizedMessage ?: "Unable to capture camera photo.")
+                }
+        }
+    }
+
+    val launchCameraCapture: () -> Unit = {
+        createCameraCaptureUri(context)
+            .onSuccess { uri ->
+                pendingCameraUri = uri
+                takePictureLauncher.launch(uri)
             }
+            .onFailure { e ->
+                viewModel.reportError(e.localizedMessage ?: "Unable to start camera.")
+            }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            viewModel.reportError("कैमरे से फ़ोटो लेने के लिए Camera परमिशन ज़रूरी है।")
+        }
+    }
+
+    val onCaptureCameraPhoto: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -967,6 +1057,7 @@ fun HudDashboardScreen(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
+                onTakePhoto = onCaptureCameraPhoto,
                 onConsumePhoto = { pendingPhotoBitmap = null },
                 onSubmitText = { text, bitmap ->
                     if (bitmap != null) {
@@ -1287,6 +1378,7 @@ private fun CommandInputDock(
     isThinking: Boolean,
     pendingPhotoBitmap: Bitmap?,
     onPickPhoto: () -> Unit,
+    onTakePhoto: () -> Unit,
     onConsumePhoto: () -> Unit,
     onSubmitText: (String, Bitmap?) -> Unit
 ) {
@@ -1347,7 +1439,7 @@ private fun CommandInputDock(
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IconButton(
                 onClick = onPickPhoto,
@@ -1359,8 +1451,23 @@ private fun CommandInputDock(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = "Analyze photo with ALI Vision",
+                    contentDescription = "Analyze gallery photo with ALI Vision",
                     tint = Color(0xFFA855F7)
+                )
+            }
+
+            IconButton(
+                onClick = onTakePhoto,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1A224B))
+                    .testTag("hud_camera_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CameraAlt,
+                    contentDescription = "Capture photo with camera for ALI Vision",
+                    tint = ArcCyan
                 )
             }
 
@@ -1483,7 +1590,11 @@ private fun LeonOrbHeader(
         VoiceOrbState.WAKE_LISTENING -> if (continuousConversationActive) "Listening..." else "Hey Ali Ready"
         VoiceOrbState.ACTIVE_LISTENING -> "Listening..."
         VoiceOrbState.PROCESSING -> "Thinking..."
-        VoiceOrbState.SPEAKING -> "Speaking..."
+        VoiceOrbState.SPEAKING -> if (continuousConversationActive) {
+            "Speaking • Speak to interrupt"
+        } else {
+            "Speaking..."
+        }
     }
 
     if (!compactMode) {

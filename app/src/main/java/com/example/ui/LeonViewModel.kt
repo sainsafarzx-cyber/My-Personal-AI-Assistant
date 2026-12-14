@@ -22,6 +22,7 @@ import com.example.audio.LeonSpeaker
 import com.example.audio.SilentVoiceCaptureEngine
 import com.example.automation.LeonActionExecutor
 import com.example.core.LeonRuntimePrefs
+import com.example.core.VoiceGender
 import com.example.data.ActionType
 import com.example.data.AirGestureAction
 import com.example.data.AssistantLanguage
@@ -29,6 +30,7 @@ import com.example.data.AutomationRoutine
 import com.example.data.BossAvailabilityMode
 import com.example.data.CallReceptionistUiState
 import com.example.data.CapturedNotification
+import com.example.data.ChatSession
 import com.example.data.CloudSyncState
 import com.example.data.ConversationMessage
 import com.example.data.DailyTask
@@ -74,6 +76,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -83,6 +86,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -136,7 +140,22 @@ class LeonViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), UiState.Loading)
 
-    val conversationsState: StateFlow<UiState<List<ConversationMessage>>> = repository.observeConversations()
+    private val _activeChatSessionId = MutableStateFlow(ConversationMessage.DEFAULT_SESSION_ID)
+    val activeChatSessionId: StateFlow<String> = _activeChatSessionId.asStateFlow()
+
+    val chatSessionsState: StateFlow<List<ChatSession>> = repository.observeChatSessions()
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Failed to load chat sessions", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val conversationsState: StateFlow<UiState<List<ConversationMessage>>> = _activeChatSessionId
+        .flatMapLatest { sessionId ->
+            repository.observeConversationsForSession(sessionId)
+        }
         .map<List<ConversationMessage>, UiState<List<ConversationMessage>>> { UiState.Success(it) }
         .catch { error ->
             if (error is CancellationException) throw error
@@ -215,6 +234,15 @@ class LeonViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LeonSpeaker.isSpeaking.value || HumanNeuralVoiceEngine.isSpeaking.value)
 
     val activeVoiceStatus: StateFlow<String> = HumanNeuralVoiceEngine.activeVoiceStatus
+
+    private val _selectedVoiceGender = MutableStateFlow(LeonRuntimePrefs.getVoiceGender(appContext))
+    val selectedVoiceGender: StateFlow<VoiceGender> = _selectedVoiceGender.asStateFlow()
+
+    private val _selectedVoicePersona = MutableStateFlow(LeonRuntimePrefs.getHumanVoicePersona(appContext))
+    val selectedVoicePersona: StateFlow<String> = _selectedVoicePersona.asStateFlow()
+
+    private val _humanNeuralVoiceEnabled = MutableStateFlow(LeonRuntimePrefs.isHumanNeuralVoiceEnabled(appContext))
+    val humanNeuralVoiceEnabled: StateFlow<Boolean> = _humanNeuralVoiceEnabled.asStateFlow()
 
     private val _newsState = MutableStateFlow(NewsUiState())
     val newsState: StateFlow<NewsUiState> = _newsState.asStateFlow()
@@ -565,6 +593,17 @@ class LeonViewModel(
         LeonSpeaker.stop()
     }
 
+    fun interruptSpeechForBargeIn() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        _isThinking.value = false
+        _streamingReplyText.value = ""
+        LeonSpeaker.stop(notifyIdle = false)
+        LeonVoiceService.stopActiveSpeechOnly(appContext)
+        VoiceServiceBridge.setPartialTranscript("")
+        VoiceServiceBridge.setOrbState(VoiceOrbState.ACTIVE_LISTENING)
+    }
+
     private fun speakOutLoud(
         text: String,
         language: AssistantLanguage,
@@ -616,6 +655,7 @@ class LeonViewModel(
         }
 
         activeAiJob?.cancel()
+        val sessionId = _activeChatSessionId.value
         activeAiJob = viewModelScope.launch {
             val prefs = currentPreferences()
             val lang = AssistantLanguage.detectFromInput(
@@ -634,9 +674,9 @@ class LeonViewModel(
                 if (LocalCommandRouter.isUnclearOrFragmentPrompt(clean)) {
                     val clarification = LocalCommandRouter.buildClarificationResult(lang, prefs.ownerName)
                     withContext(Dispatchers.IO) {
-                        repository.addConversationMessage("user", clean, lang)
+                        repository.addConversationMessage("user", clean, lang, sessionId = sessionId)
                     }
-                    applyBrainResult(clarification, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
+                    applyBrainResult(clarification, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse, sessionId)
                     return@launch
                 }
                 val fastResult = LocalCommandRouter.tryFastPath(
@@ -651,9 +691,9 @@ class LeonViewModel(
                 )
                 if (fastResult != null) {
                     withContext(Dispatchers.IO) {
-                        repository.addConversationMessage("user", clean, lang)
+                        repository.addConversationMessage("user", clean, lang, sessionId = sessionId)
                     }
-                    applyBrainResult(fastResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
+                    applyBrainResult(fastResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse, sessionId)
                     refreshTelemetry()
                     return@launch
                 }
@@ -662,8 +702,9 @@ class LeonViewModel(
             _streamingReplyText.value = ""
             _isThinking.value = true
             try {
-                withContext(Dispatchers.IO) {
-                    repository.addConversationMessage("user", clean, lang)
+                val sessionHistory = withContext(Dispatchers.IO) {
+                    repository.addConversationMessage("user", clean, lang, sessionId = sessionId)
+                    repository.getRecentConversationsForSessionOnce(sessionId)
                 }
                 refreshTelemetry()
                 val latestTelemetry = cachedTelemetry
@@ -675,7 +716,7 @@ class LeonViewModel(
                     memories = currentMemoryList,
                     tasks = currentTaskList,
                     routines = currentRoutines(),
-                    history = currentHistory(),
+                    history = sessionHistory,
                     telemetry = latestTelemetry,
                     recentNotifications = currentNotifications,
                     ownerName = prefs.ownerName,
@@ -688,7 +729,7 @@ class LeonViewModel(
                 result.onSuccess { brainResult ->
                     _streamingReplyText.value = ""
                     _isThinking.value = false
-                    applyBrainResult(brainResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
+                    applyBrainResult(brainResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse, sessionId)
                 }.onFailure { err ->
                     val offlineRecovery = withContext(Dispatchers.Default) {
                         LocalCommandRouter.tryFallback(
@@ -715,7 +756,7 @@ class LeonViewModel(
                     _isThinking.value = false
                     val recoveryResult = offlineRecovery ?: knowledgeRecovery
                     if (recoveryResult != null) {
-                        applyBrainResult(recoveryResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse)
+                        applyBrainResult(recoveryResult, prefs.memoryConsentGranted, prefs.voiceSpeed.toFloat(), speakResponse, sessionId)
                     } else {
                         val msg = AliAiBrain.describeError(err)
                         val configIssue = AliAiBrain.isConfigOrPermissionIssue(err)
@@ -766,7 +807,8 @@ class LeonViewModel(
                             role = "model",
                             text = failText,
                             language = lang,
-                            actionSummary = "INFO"
+                            actionSummary = "INFO",
+                            sessionId = sessionId
                         )
                         if (speakResponse && _voiceRepliesEnabled.value) {
                             val spokenNotice = when (lang) {
@@ -817,7 +859,8 @@ class LeonViewModel(
         brainResult: com.example.data.AliBrainResult,
         memoryConsentGranted: Boolean,
         voiceSpeed: Float,
-        speakResponse: Boolean
+        speakResponse: Boolean,
+        sessionId: String = _activeChatSessionId.value
     ) {
         if (brainResult.suggestions.isNotEmpty()) {
             _suggestions.value = brainResult.suggestions
@@ -846,7 +889,8 @@ class LeonViewModel(
             role = "model",
             text = brainResult.replyText,
             language = brainResult.spokenLanguage,
-            actionSummary = actionSummary
+            actionSummary = actionSummary,
+            sessionId = sessionId
         )
 
         val musicActions = brainResult.actions.filter { it.type == ActionType.PLAY_MUSIC }
@@ -875,20 +919,35 @@ class LeonViewModel(
 
     fun analyzePhoto(bitmap: Bitmap, question: String) {
         activeAiJob?.cancel()
+        val sessionId = _activeChatSessionId.value
         activeAiJob = viewModelScope.launch {
             _isThinking.value = true
             try {
-                val lang = currentLanguage()
+                val baseLang = currentLanguage()
+                val lang = if (question.isNotBlank()) {
+                    AssistantLanguage.detectFromInput(question, baseLang)
+                } else {
+                    baseLang
+                }
                 val owner = currentPreferences().ownerName
-                val userText = if (question.isBlank()) "[Photo attached for Vision]" else "[Photo] $question"
-                repository.addConversationMessage("user", userText, lang)
+                val cleanQ = question.trim()
+                val userText = if (cleanQ.isBlank()) {
+                    if (lang == AssistantLanguage.ENGLISH) "[Photo] Explain this photo" else "[फ़ोटो] इस फ़ोटो के बारे में बताइए"
+                } else {
+                    "[Photo] $cleanQ"
+                }
+                val sessionHistory = withContext(Dispatchers.IO) {
+                    repository.addConversationMessage("user", userText, lang, sessionId = sessionId)
+                    repository.getRecentConversationsForSessionOnce(sessionId)
+                }
 
-                val res = aliBrain.analyzeImageWithAli(bitmap, question, lang)
+                val res = aliBrain.analyzeImageWithAli(bitmap, cleanQ, lang, sessionHistory)
                 _isThinking.value = false
                 res.onSuccess { analysis ->
-                    repository.addConversationMessage("model", analysis, lang, "ALI Vision")
+                    val replyLang = AssistantLanguage.detectFromInput(analysis, lang)
+                    repository.addConversationMessage("model", analysis, replyLang, "ALI Vision", sessionId = sessionId)
                     if (_voiceRepliesEnabled.value) {
-                        speakOutLoud(analysis, lang, currentVoiceSpeed())
+                        speakOutLoud(analysis, replyLang, currentVoiceSpeed())
                     }
                 }.onFailure { err ->
                     // Offline ML Kit automatic fallback when network/ALI AI is unavailable!
@@ -898,7 +957,7 @@ class LeonViewModel(
                     if (offlineAnalysis != null && offlineAnalysis.hasDetections) {
                         _offlineVisionAnalysis.value = offlineAnalysis
                         val offlineText = "ऑफ़लाइन विज़न पहचान (बिना इंटरनेट): ${offlineAnalysis.buildSpokenSummary(owner)}"
-                        repository.addConversationMessage("model", offlineText, AssistantLanguage.HINDI, "OFFLINE_VISION")
+                        repository.addConversationMessage("model", offlineText, AssistantLanguage.HINDI, "OFFLINE_VISION", sessionId = sessionId)
                         if (_voiceRepliesEnabled.value) {
                             speakOutLoud(offlineText, AssistantLanguage.HINDI, currentVoiceSpeed())
                         }
@@ -909,7 +968,8 @@ class LeonViewModel(
                             role = "model",
                             text = "माफ़ कीजिए बॉस, इमेज विश्लेषण नहीं हो सका: $msg। आप चाहें तो Eye कैमरा में इसे लाइव स्कैन कर सकते हैं।",
                             language = lang,
-                            actionSummary = "ERROR"
+                            actionSummary = "ERROR",
+                            sessionId = sessionId
                         )
                     }
                 }
@@ -1091,7 +1151,7 @@ class LeonViewModel(
                         )
                         val digest = LiveNewsEngine.buildSpokenDigest(articles, category, owner)
                         withContext(Dispatchers.IO) {
-                            repository.addConversationMessage("model", digest, AssistantLanguage.HINDI, "LIVE_NEWS")
+                            repository.addConversationMessage("model", digest, AssistantLanguage.HINDI, "LIVE_NEWS", sessionId = _activeChatSessionId.value)
                         }
                         if (_voiceRepliesEnabled.value) {
                             speakOutLoud(digest, AssistantLanguage.HINDI, currentVoiceSpeed(), TextToSpeech.QUEUE_FLUSH)
@@ -1101,7 +1161,7 @@ class LeonViewModel(
                     onFailure = { err ->
                         val failDigest = "बॉस, अभी न्यूज़ लोड नहीं हो सकी (${err.localizedMessage ?: "नेटवर्क चेक करें"})।"
                         withContext(Dispatchers.IO) {
-                            repository.addConversationMessage("model", failDigest, AssistantLanguage.HINDI, "NEWS_ERROR")
+                            repository.addConversationMessage("model", failDigest, AssistantLanguage.HINDI, "NEWS_ERROR", sessionId = _activeChatSessionId.value)
                         }
                         if (_voiceRepliesEnabled.value) {
                             speakOutLoud(failDigest, AssistantLanguage.HINDI, currentVoiceSpeed(), TextToSpeech.QUEUE_FLUSH)
@@ -1373,8 +1433,30 @@ class LeonViewModel(
 
     fun updateHumanNeuralVoiceEnabled(enabled: Boolean) {
         LeonRuntimePrefs.setHumanNeuralVoiceEnabled(appContext, enabled)
+        _humanNeuralVoiceEnabled.value = enabled
         if (!enabled) {
             HumanNeuralVoiceEngine.stop()
+        } else {
+            HumanNeuralVoiceEngine.prewarmCommonPhrasesForPersona(
+                appContext,
+                LeonRuntimePrefs.getHumanVoicePersona(appContext)
+            )
+        }
+    }
+
+    fun getVoiceGender(): VoiceGender = _selectedVoiceGender.value
+
+    fun selectVoiceGender(gender: VoiceGender, previewVoice: Boolean = true) {
+        LeonSpeaker.stop(notifyIdle = false)
+        LeonVoiceService.stopActiveSpeechOnly(appContext)
+        LeonRuntimePrefs.setVoiceGender(appContext, gender)
+        val nextPersona = LeonRuntimePrefs.getHumanVoicePersona(appContext)
+        _selectedVoiceGender.value = gender
+        _selectedVoicePersona.value = nextPersona
+        HumanNeuralVoiceEngine.prewarmCommonPhrasesForPersona(appContext, nextPersona)
+        _statusBanner.value = "${gender.label} (${gender.hindiLabel}) सक्रिय हो गई है।"
+        if (previewVoice) {
+            previewActiveGenderVoice(gender, currentLanguage(), nextPersona)
         }
     }
 
@@ -1382,11 +1464,76 @@ class LeonViewModel(
 
     fun updateHumanVoicePersona(persona: String) {
         LeonRuntimePrefs.setHumanVoicePersona(appContext, persona)
+        val resolvedPersona = LeonRuntimePrefs.getHumanVoicePersona(appContext)
+        val resolvedGender = LeonRuntimePrefs.getVoiceGender(appContext)
+        _selectedVoicePersona.value = resolvedPersona
+        _selectedVoiceGender.value = resolvedGender
+        HumanNeuralVoiceEngine.prewarmCommonPhrasesForPersona(appContext, resolvedPersona)
     }
 
     fun previewHumanVoicePersona(persona: String) {
-        LeonRuntimePrefs.setHumanVoicePersona(appContext, persona)
-        testVoiceForLanguage(currentLanguage(), personaOverride = persona)
+        LeonSpeaker.stop(notifyIdle = false)
+        LeonVoiceService.stopActiveSpeechOnly(appContext)
+        updateHumanVoicePersona(persona)
+        val resolvedPersona = _selectedVoicePersona.value
+        val resolvedGender = _selectedVoiceGender.value
+        previewActiveGenderVoice(resolvedGender, currentLanguage(), resolvedPersona)
+    }
+
+    fun testVoiceInLanguage(language: AssistantLanguage) {
+        previewActiveGenderVoice(
+            gender = _selectedVoiceGender.value,
+            language = language,
+            personaOverride = _selectedVoicePersona.value
+        )
+    }
+
+    fun previewActiveGenderVoice(
+        gender: VoiceGender = _selectedVoiceGender.value,
+        language: AssistantLanguage = currentLanguage(),
+        personaOverride: String? = _selectedVoicePersona.value
+    ) {
+        _voiceRepliesEnabled.value = true
+        val sampleText = buildVoicePreviewSample(gender, language)
+        speakOutLoud(
+            text = sampleText,
+            language = language,
+            speed = currentVoiceSpeed(),
+            queueMode = TextToSpeech.QUEUE_FLUSH,
+            forceForeground = true,
+            personaOverride = personaOverride
+        )
+    }
+
+    private fun buildVoicePreviewSample(
+        gender: VoiceGender,
+        language: AssistantLanguage
+    ): String = when (language) {
+        AssistantLanguage.ENGLISH -> if (gender == VoiceGender.MALE) {
+            "Hello! My clear male voice is now active. Tell me, how can I help you today?"
+        } else {
+            "Hello! My warm female voice is now active. Tell me, how can I help you today?"
+        }
+        AssistantLanguage.HINGLISH -> if (gender == VoiceGender.MALE) {
+            "Namaste Boss! Main Ali AI bol raha hoon, meri natural male voice ab active hai."
+        } else {
+            "Namaste Boss! Main Ali AI bol rahi hoon, meri natural female voice ab active hai."
+        }
+        AssistantLanguage.URDU -> if (gender == VoiceGender.MALE) {
+            "السلام علیکم! میری صاف اور فطری مردانہ آواز اب فعال ہے۔ بتائیے میں آپ کی کیا مدد کر سکتا ہوں؟"
+        } else {
+            "السلام علیکم! میری مدھر اور فطری زنانہ آواز اب فعال ہے۔ بتائیے میں آپ کی کیا مدد کر سکتی ہوں؟"
+        }
+        AssistantLanguage.BENGALI -> if (gender == VoiceGender.MALE) {
+            "নমস্কার! আমার স্পষ্ট ও স্বাভাবিক পুরুষ কণ্ঠস্বর এখন চালু হয়েছে। বলুন কীভাবে সাহায্য করতে পারি?"
+        } else {
+            "নমস্কার! আমার মিষ্টি ও স্বাভাবিক নারী কণ্ঠস্বর এখন চালু হয়েছে। বলুন কীভাবে সাহায্য করতে পারি?"
+        }
+        AssistantLanguage.HINDI -> if (gender == VoiceGender.MALE) {
+            "नमस्ते! मैं अली एआई बोल रहा हूँ। अब मेरी गहरी और साफ़ पुरुष आवाज़ चालू है — बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+        } else {
+            "नमस्ते! मैं अली एआई बोल रही हूँ। अब मेरी मधुर और प्राकृतिक महिला आवाज़ चालू है — बताइए, मैं आपकी क्या मदद कर सकती हूँ?"
+        }
     }
 
     fun testVoiceForLanguage(
@@ -1408,9 +1555,47 @@ class LeonViewModel(
         testVoiceForLanguage(currentLanguage())
     }
 
+    fun startNewChat() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        _isThinking.value = false
+        _streamingReplyText.value = ""
+        val newId = UUID.randomUUID().toString()
+        _activeChatSessionId.value = newId
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.createChatSession(title = "New Chat", sessionId = newId)
+        }
+    }
+
+    fun selectChatSession(sessionId: String) {
+        val clean = sessionId.trim()
+        if (clean.isEmpty() || clean == _activeChatSessionId.value) return
+        activeAiJob?.cancel()
+        activeAiJob = null
+        _isThinking.value = false
+        _streamingReplyText.value = ""
+        _activeChatSessionId.value = clean
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteChatSession(sessionId)
+            if (_activeChatSessionId.value == sessionId) {
+                val remaining = repository.getChatSessionsOnce()
+                if (remaining.isNotEmpty()) {
+                    _activeChatSessionId.value = remaining.first().id
+                } else {
+                    val freshId = UUID.randomUUID().toString()
+                    repository.createChatSession(title = "New Chat", sessionId = freshId)
+                    _activeChatSessionId.value = freshId
+                }
+            }
+        }
+    }
+
     fun clearConversation() {
-        viewModelScope.launch {
-            repository.clearConversations()
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearConversations(_activeChatSessionId.value)
         }
     }
 
