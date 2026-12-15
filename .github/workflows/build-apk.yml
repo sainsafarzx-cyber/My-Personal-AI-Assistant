@@ -87,7 +87,7 @@ jobs:
             --console=plain \
             --max-workers=2 \
             --stacktrace \
-            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8 -Djava.awt.headless=true" \
+            -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8 -Djava.awt.headless=true" \
             2>&1 | tee build-debug.log; then
             echo ""
             echo "================ EXACT BUILD ERROR SUMMARY ================"

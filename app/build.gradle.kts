@@ -93,6 +93,15 @@ android {
   }
 }
 
+tasks.matching {
+  it.name == "extractReleaseNativeSymbolTables" ||
+    it.name == "mergeReleaseArtProfile" ||
+    it.name == "compileReleaseArtProfile" ||
+    it.name == "mergeReleaseStartupProfile"
+}.configureEach {
+  enabled = false
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
@@ -115,7 +124,7 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
