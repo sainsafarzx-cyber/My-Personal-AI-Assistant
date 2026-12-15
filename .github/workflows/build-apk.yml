@@ -84,11 +84,10 @@ jobs:
           if ! gradle :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
-            --no-build-cache \
             --console=plain \
             --max-workers=2 \
             --stacktrace \
-            -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -Djava.awt.headless=true" \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8 -Djava.awt.headless=true" \
             2>&1 | tee build-debug.log; then
             echo ""
             echo "================ EXACT BUILD ERROR SUMMARY ================"
