@@ -121,12 +121,8 @@ fun PermissionsScreen(
 
     val missingCorePermissions = LeonRuntimePrefs.getMissingCorePermissions(context)
     val batteryUnrestricted = remember(telemetry) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-        } else {
-            true
-        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
     }
 
     LazyColumn(

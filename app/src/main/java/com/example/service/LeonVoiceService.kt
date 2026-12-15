@@ -1297,7 +1297,8 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_SERVER ||
                         error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
 
                     if (alwaysReadyMode) {
