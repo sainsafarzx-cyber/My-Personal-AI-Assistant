@@ -210,7 +210,7 @@ class LeonActionExecutor(private val context: Context) {
             ActionType.OPTICAL_MORSE, ActionType.TOGGLE_AIR_GESTURES, ActionType.ANALYZE_ENVIRONMENT,
             ActionType.SAVE_MEMORY, ActionType.SET_OWNER_IDENTITY, ActionType.FETCH_NEWS,
             ActionType.OPEN_OFFLINE_VISION, ActionType.SOCIAL_AUTO_POST, ActionType.OPEN_LIFE_COMPASS,
-            ActionType.OPEN_CALL_ASSISTANT ->
+            ActionType.OPEN_CALL_ASSISTANT, ActionType.OPEN_LOGIN ->
                 ActionExecutionOutcome(true, "Handled by ALI AI controller.")
         }
     }

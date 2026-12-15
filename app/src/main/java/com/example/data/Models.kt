@@ -212,6 +212,7 @@ enum class ActionType {
     SOCIAL_AUTO_POST,
     OPEN_LIFE_COMPASS,
     OPEN_CALL_ASSISTANT,
+    OPEN_LOGIN,
     EMERGENCY_STOP
 }
 
@@ -371,6 +372,7 @@ data class PendingConfirmation(
 data class CloudSyncState(
     val signedInUid: String? = null,
     val userEmail: String? = null,
+    val phoneNumber: String? = null,
     val displayName: String? = null,
     val publishedCreatorName: String = "",
     val publishedCreatorTagline: String = "",

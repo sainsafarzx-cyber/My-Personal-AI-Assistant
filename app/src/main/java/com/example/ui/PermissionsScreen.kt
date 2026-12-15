@@ -21,22 +21,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SettingsBrightness
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,14 +54,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.GoogleAuthHelper
+import com.example.auth.GoogleSignInOutcome
 import com.example.core.LeonRuntimePrefs
 import com.example.data.ActionType
 import com.example.data.AssistantLanguage
@@ -70,19 +81,26 @@ import com.example.ui.theme.EmeraldTelemetry
 import com.example.ui.theme.HudBorder
 import com.example.ui.theme.HudSurface
 import com.example.ui.theme.NeuralViolet
+import kotlinx.coroutines.launch
 
 @Composable
 fun PermissionsScreen(
     viewModel: LeonViewModel,
+    onOpenLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val draftedReply by viewModel.draftedReply.collectAsStateWithLifecycle()
     val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val prefs = (prefsState as? UiState.Success)?.data ?: UserPreferences()
     val selectedLanguage = AssistantLanguage.fromCode(prefs.defaultLanguage)
+    var googleSignInLoading by remember { mutableStateOf(false) }
+    val isSignedIn = !cloudSyncState.signedInUid.isNullOrBlank()
 
     LaunchedEffect(Unit) {
         viewModel.refreshTelemetry()
@@ -114,7 +132,8 @@ fun PermissionsScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .testTag("permissions_list"),
         contentPadding = PaddingValues(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -194,6 +213,143 @@ fun PermissionsScreen(
                 selectedLanguage = selectedLanguage,
                 showAdvancedControls = true
             )
+        }
+
+        // Google Login & Cloud Account Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = HudSurface),
+                border = BorderStroke(
+                    1.dp,
+                    if (isSignedIn) EmeraldTelemetry.copy(alpha = 0.7f) else ArcCyan.copy(alpha = 0.65f)
+                ),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp)
+                    .testTag("account_settings_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = if (isSignedIn) EmeraldTelemetry else ArcCyan,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isSignedIn) {
+                                    cloudSyncState.displayName.orEmpty()
+                                        .ifBlank { cloudSyncState.phoneNumber.orEmpty() }
+                                        .ifBlank { "Verified Account Connected" }
+                                } else {
+                                    "Google & Mobile Login"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isSignedIn) EmeraldTelemetry else ArcCyan,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isSignedIn) {
+                                    cloudSyncState.userEmail.orEmpty()
+                                        .ifBlank { cloudSyncState.phoneNumber.orEmpty() }
+                                        .ifBlank { "Your memories and voice preferences are synced safely." }
+                                } else {
+                                    "Sign in with Google or Mobile Number to sync your ALI AI profile & memories."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isSignedIn) {
+                            Button(
+                                onClick = { viewModel.syncCloudVaultNow() },
+                                enabled = !cloudSyncState.isSyncing,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldTelemetry,
+                                    contentColor = DeepObsidian
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" Sync Now", modifier = Modifier.padding(start = 4.dp))
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.signOutCloud(credentialManager) },
+                                border = BorderStroke(1.dp, NeuralViolet),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_signout_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" Sign Out", modifier = Modifier.padding(start = 4.dp))
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    googleSignInLoading = true
+                                    scope.launch {
+                                        when (val outcome = GoogleAuthHelper.signInWithGoogleInteractive(context, credentialManager)) {
+                                            is GoogleSignInOutcome.Success -> {
+                                                googleSignInLoading = false
+                                                viewModel.onGoogleSignInSuccess()
+                                            }
+                                            is GoogleSignInOutcome.Cancelled -> {
+                                                googleSignInLoading = false
+                                            }
+                                            is GoogleSignInOutcome.Error -> {
+                                                googleSignInLoading = false
+                                                viewModel.reportError(outcome.message)
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !googleSignInLoading,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ArcCyan,
+                                    contentColor = DeepObsidian
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_google_signin_button")
+                            ) {
+                                if (googleSignInLoading) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = DeepObsidian,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Text("Google Login", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenLogin,
+                            border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("settings_open_login_button")
+                        ) {
+                            Text("Account", color = ArcCyan)
+                        }
+                    }
+                }
+            }
         }
 
         // Runtime Permissions

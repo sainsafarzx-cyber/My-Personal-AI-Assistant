@@ -8,6 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Handler
@@ -47,15 +48,18 @@ import kotlin.math.sqrt
 
 private const val TAG = "SilentVoiceCapture"
 private const val SAMPLE_RATE_HZ = 16_000
-private const val FRAME_SAMPLES = 640 // 40ms @ 16kHz
-private const val PRE_ROLL_FRAMES = 15 // 600ms pre-roll so zero initial syllable is ever lost
-private const val WARMUP_FRAMES = 1 // 40ms mic startup click skip
-private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 5_500L
-private const val TRAILING_SILENCE_STOP_MS = 380L
-private const val MAX_UTTERANCE_MS = 18_000L
-private const val MIN_SPEECH_DURATION_MS = 140L
-private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 6_500L
-private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 11_000L
+private const val FRAME_SAMPLES = 160 // 10ms @ 16kHz for instant-onset voice trigger ("बोलते ही सुन ले")
+private const val PRE_ROLL_FRAMES = 70 // 700ms pre-roll so the very first syllable is captured in full
+private const val WARMUP_FRAMES = 1 // 10ms mic startup transient skip
+private const val INITIAL_NO_SPEECH_TIMEOUT_MS = 7_500L
+private const val SHORT_UTTERANCE_SILENCE_STOP_MS = 920L
+private const val MEDIUM_UTTERANCE_SILENCE_STOP_MS = 820L
+private const val LONG_UTTERANCE_SILENCE_STOP_MS = 720L
+private const val TAIL_SILENCE_CUSHION_MS = 220L
+private const val MAX_UTTERANCE_MS = 30_000L
+private const val MIN_SPEECH_DURATION_MS = 120L
+private const val PRIMARY_TRANSCRIBE_TIMEOUT_MS = 5_500L
+private const val FALLBACK_TRANSCRIBE_TIMEOUT_MS = 10_000L
 
 /**
  * 100% silent voice capture & transcription engine using raw AudioRecord + Firebase AI Logic
@@ -106,6 +110,8 @@ object SilentVoiceCaptureEngine {
         )
     }
 
+    private val prewarmTriggered = AtomicBoolean(false)
+
     fun isNetworkConnected(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
@@ -117,6 +123,22 @@ object SilentVoiceCaptureEngine {
     fun hasMicPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Warms up Firebase AI Logic STT client lazily in background so first-turn voice recognition
+     * connects with minimal cold-start latency.
+     */
+    fun prewarmEngine(context: Context) {
+        val ctx = context.applicationContext
+        if (!isNetworkConnected(ctx)) return
+        if (!prewarmTriggered.compareAndSet(false, true)) return
+        engineScope.launch {
+            runCatching {
+                com.example.core.ensureFirebaseAndAppCheckInitialized(ctx)
+                primarySttModel
+            }
+        }
+    }
 
     /**
      * Starts completely silent microphone capture and transcribes spoken speech cleanly via Gemini.
@@ -152,6 +174,8 @@ object SilentVoiceCaptureEngine {
 
         activeJob = engineScope.launch {
             var recorder: AudioRecord? = null
+            var noiseSuppressor: NoiseSuppressor? = null
+            var echoCanceler: AcousticEchoCanceler? = null
             try {
                 recorder = createAudioRecordSafely()
                 if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
@@ -165,6 +189,17 @@ object SilentVoiceCaptureEngine {
                         }
                     }
                     return@launch
+                }
+
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = runCatching {
+                        NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                    }.getOrNull()
+                }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = runCatching {
+                        AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                    }.getOrNull()
                 }
 
                 recorder.startRecording()
@@ -197,6 +232,7 @@ object SilentVoiceCaptureEngine {
                 var hotFrameCount = 0
                 var silentTrailingMs = 0L
                 var speechActiveMs = 0L
+                var lastVoiceActiveByteEnd = 0
                 val startMs = System.currentTimeMillis()
                 var speechTriggerMs = if (prewarmedSpeechDetected) startMs else 0L
 
@@ -224,7 +260,7 @@ object SilentVoiceCaptureEngine {
                     val rms = computeRms(frame, read)
                     if (!calibratedFloor) {
                         calibratedFloor = true
-                        noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                        noiseFloorRms = rms.coerceIn(60.0, 650.0)
                     }
                     val frameMs = (read * 1000L) / SAMPLE_RATE_HZ
                     val (triggerThreshold, sustainThreshold) = computeAdaptiveThresholds(noiseFloorRms)
@@ -237,7 +273,7 @@ object SilentVoiceCaptureEngine {
 
                         if (rms > triggerThreshold) {
                             hotFrameCount++
-                            if (rms > triggerThreshold * 1.15 || hotFrameCount >= 2) {
+                            if (rms > triggerThreshold * 1.05 || hotFrameCount >= 2) {
                                 speechDetected = true
                                 speechTriggerMs = now
                                 silentTrailingMs = 0L
@@ -246,6 +282,7 @@ object SilentVoiceCaptureEngine {
                                     speechOut.write(chunk)
                                     speechActiveMs += frameMs
                                 }
+                                lastVoiceActiveByteEnd = speechOut.size()
                                 if (!speechStartedNotified) {
                                     speechStartedNotified = true
                                     mainHandler.post {
@@ -255,7 +292,7 @@ object SilentVoiceCaptureEngine {
                             }
                         } else {
                             hotFrameCount = 0
-                            noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
+                            noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(55.0, 750.0)
                             val timedOut = !continuousWait && (now - startMs >= INITIAL_NO_SPEECH_TIMEOUT_MS)
                             if (stopRequested.get() || timedOut) {
                                 break
@@ -266,12 +303,17 @@ object SilentVoiceCaptureEngine {
                         speechActiveMs += frameMs
                         if (rms > sustainThreshold) {
                             silentTrailingMs = 0L
+                            lastVoiceActiveByteEnd = speechOut.size()
                         } else {
                             silentTrailingMs += frameMs
                         }
 
                         if (stopRequested.get()) break
-                        if (silentTrailingMs >= TRAILING_SILENCE_STOP_MS &&
+                        val trailingLimitMs = computeTrailingSilenceLimitMs(
+                            speechActiveMs = speechActiveMs,
+                            continuousWait = continuousWait
+                        )
+                        if (silentTrailingMs >= trailingLimitMs &&
                             speechActiveMs >= MIN_SPEECH_DURATION_MS
                         ) {
                             break
@@ -282,13 +324,25 @@ object SilentVoiceCaptureEngine {
                     }
                 }
 
+                runCatching { noiseSuppressor?.enabled = false }
+                runCatching { noiseSuppressor?.release() }
+                noiseSuppressor = null
+                runCatching { echoCanceler?.enabled = false }
+                runCatching { echoCanceler?.release() }
+                echoCanceler = null
                 runCatching { recorder.stop() }
                 runCatching { recorder.release() }
                 recorder = null
 
                 if (sessionCounter.get() != sessionId) return@launch
 
-                val pcmBytes = speechOut.toByteArray()
+                val rawPcmBytes = speechOut.toByteArray()
+                val tailCushionBytes = ((SAMPLE_RATE_HZ * 2L * TAIL_SILENCE_CUSHION_MS) / 1000L).toInt()
+                val pcmBytes = if (stopRequested.get()) {
+                    rawPcmBytes
+                } else {
+                    trimTrailingSilenceTail(rawPcmBytes, lastVoiceActiveByteEnd, tailCushionBytes)
+                }
                 val minBytes = ((SAMPLE_RATE_HZ * 2L * MIN_SPEECH_DURATION_MS) / 1000L).toInt()
                 if (!speechDetected || pcmBytes.size < minBytes) {
                     _isCapturing.value = false
@@ -340,6 +394,10 @@ object SilentVoiceCaptureEngine {
                     }
                 }
             } finally {
+                runCatching { noiseSuppressor?.enabled = false }
+                runCatching { noiseSuppressor?.release() }
+                runCatching { echoCanceler?.enabled = false }
+                runCatching { echoCanceler?.release() }
                 runCatching {
                     recorder?.stop()
                     recorder?.release()
@@ -376,11 +434,11 @@ object SilentVoiceCaptureEngine {
             SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(FRAME_SAMPLES * 4)
+        ).coerceAtLeast(2048)
 
         val sources = listOf(
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
         )
         for (src in sources) {
             val candidate = runCatching {
@@ -406,7 +464,7 @@ object SilentVoiceCaptureEngine {
             SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(FRAME_SAMPLES * 4)
+        ).coerceAtLeast(2048)
 
         val sources = listOf(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
@@ -476,12 +534,12 @@ object SilentVoiceCaptureEngine {
                     delay(30L)
                     continue
                 }
-                if (warmupFrames < 3) {
+                if (warmupFrames < 2) {
                     warmupFrames++
                     continue
                 }
                 val rms = computeRms(frame, read)
-                if (calibrationSamples < 4) {
+                if (calibrationSamples < 3) {
                     calibrationSamples++
                     if (rms > calibrationPeak) {
                         calibrationPeak = rms
@@ -589,9 +647,10 @@ object SilentVoiceCaptureEngine {
             lower.startsWith("bn") -> "Bengali (বাংলা script), Hindi, or English matching exactly what was spoken"
             else -> "Hindi (Devanagari script), Hinglish, Urdu, Bengali, or English matching exactly what was spoken"
         }
-        return "Transcribe the user's spoken audio verbatim in $langHint. " +
+        return "Prioritize the main close speaker's voice over any faint background noise, TV, or ambient chatter. " +
+            "Transcribe the complete spoken instruction or question accurately on the first pass in $langHint. " +
             "Return ONLY the exact spoken words without quotes, labels, timestamps, or commentary. " +
-            "If there is only silence, breathing, or background noise with no clear words, return an empty string."
+            "If there is only silence, breathing, or background noise with no intelligible speech, return an empty string."
     }
 
     internal fun cleanTranscriptOutput(raw: String): String {
@@ -658,9 +717,33 @@ object SilentVoiceCaptureEngine {
     }
 
     internal fun computeAdaptiveThresholds(noiseFloorRms: Double): Pair<Double, Double> {
-        val trigger = maxOf(260.0, noiseFloorRms * 1.85)
-        val sustain = maxOf(190.0, noiseFloorRms * 1.45)
+        val trigger = maxOf(175.0, noiseFloorRms * 1.85)
+        val sustain = maxOf(135.0, noiseFloorRms * 1.45)
         return trigger to sustain
+    }
+
+    internal fun computeTrailingSilenceLimitMs(
+        speechActiveMs: Long,
+        continuousWait: Boolean
+    ): Long {
+        val base = when {
+            speechActiveMs < 1_400L -> SHORT_UTTERANCE_SILENCE_STOP_MS
+            speechActiveMs < 4_200L -> MEDIUM_UTTERANCE_SILENCE_STOP_MS
+            else -> LONG_UTTERANCE_SILENCE_STOP_MS
+        }
+        return if (continuousWait) base + 80L else base
+    }
+
+    internal fun trimTrailingSilenceTail(
+        pcmBytes: ByteArray,
+        lastActiveByteEnd: Int,
+        tailCushionBytes: Int
+    ): ByteArray {
+        if (pcmBytes.isEmpty() || lastActiveByteEnd <= 0) return pcmBytes
+        val safeEnd = (lastActiveByteEnd + tailCushionBytes)
+            .coerceIn(minOf(pcmBytes.size, lastActiveByteEnd), pcmBytes.size)
+        val evenEnd = safeEnd and 1.inv()
+        return if (evenEnd in 2 until pcmBytes.size) pcmBytes.copyOfRange(0, evenEnd) else pcmBytes
     }
 
     internal fun computeBargeInThresholds(noiseFloorRms: Double): Pair<Double, Int> {

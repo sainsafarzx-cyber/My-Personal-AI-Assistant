@@ -36,10 +36,14 @@ object LocalCommandRouter {
         "hi", "hey", "hello", "bye", "goodbye", "namaste", "salam", "help", "test", "sos",
         "time", "date", "news", "music", "stop", "ali", "leon", "suniye", "achha", "accha",
         "theek", "thik", "dhanyawad", "shukriya", "thanks", "thankyou", "ok", "okay",
+        "yes", "no", "ha", "haan", "ji", "kya", "kyu", "why", "how", "what", "who",
+        "when", "where", "open", "play", "pause", "next", "back", "home", "call",
         "हेलो", "हेल्लो", "हाय", "नमस्ते", "नमस्कार", "सलाम", "बाय", "अलविदा",
         "सुनो", "सुनिए", "बोलो", "सुनाओ", "ठीक", "अच्छा", "धन्यवाद", "शुक्रिया",
         "अली", "लियोन", "टेस्ट", "मदद", "हेल्प", "गाना", "म्यूजिक", "म्यूज़िक",
         "समाचार", "खबरें", "न्यूज़", "नेट", "रुको", "स्टॉप", "चुप",
+        "हाँ", "हां", "जी", "नहीं", "ना", "क्या", "क्यों", "कब", "कहाँ", "कौन",
+        "कैसे", "बता", "बताओ", "खोल", "खोलो", "करो", "बंद", "चालू", "रोको", "चलो", "दो", "लो",
         "سلام", "مدد", "خبریں", "নমস্কার", "হ্যালো", "সালাম", "সাহায্য", "খবর"
     )
 
@@ -48,11 +52,15 @@ object LocalCommandRouter {
         if (clean.isEmpty()) return true
         val lower = clean.lowercase(Locale.ROOT).trim()
         if (lower in unclearFillerTokens) return true
-        val stripped = lower.replace(Regex("[^\\p{L}\\p{N}]"), "")
+        // Preserve Unicode combining marks (\p{M}) so Devanagari/Bengali/Urdu vowel signs & matras are never stripped
+        val stripped = lower.replace(Regex("[^\\p{L}\\p{M}\\p{N}]"), "")
         if (stripped.isEmpty()) return true
-        if (stripped.length == 1 && !stripped[0].isDigit()) return true
         val words = lower.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (words.size == 1 && words[0] !in validSingleWordTokens && stripped.length <= 2) {
+        if (words.size == 1 && (words[0] in validSingleWordTokens || stripped in validSingleWordTokens)) {
+            return false
+        }
+        if (stripped.length == 1 && !stripped[0].isDigit()) return true
+        if (words.size == 1 && stripped.length <= 2) {
             return true
         }
         return false
@@ -1245,6 +1253,9 @@ object LocalCommandRouter {
             )
         }
 
+        // 2d-bis. Google Login & Account Screen
+        routeLoginClause(lower, ownerName)?.let { return it }
+
         val isExplanatory = isExplanatoryOrOpenQuestion(lower)
         val wordCount = lower.split(Regex("\\s+")).count { it.isNotBlank() }
 
@@ -2095,6 +2106,46 @@ object LocalCommandRouter {
             spokenLanguage = AssistantLanguage.HINDI,
             actions = listOf(DeviceAction(ActionType.OPEN_CALL_ASSISTANT)),
             suggestions = listOf("मेरी यादें बताओ", "सही राह कम्पास खोलो")
+        )
+    }
+
+    internal fun routeLoginClause(
+        lower: String,
+        ownerName: String = ""
+    ): AliBrainResult? {
+        if (lower.contains("bank account") || lower.contains("बैंक अकाउंट")) return null
+        val mentionsLogin = lower.contains("लॉगिन") ||
+            lower.contains("लॉग इन") ||
+            lower.contains("लॉग-इन") ||
+            lower.contains("साइन इन") ||
+            lower.contains("गूगल अकाउंट") ||
+            lower.contains("अकाउंट खोल") ||
+            lower.contains("अकाउंट लॉगिन") ||
+            lower.contains("मेरा अकाउंट") ||
+            Regex("\\b(login|log\\s+in|sign\\s+in|google\\s+account|open\\s+account|my\\s+account)\\b").containsMatchIn(lower)
+        if (!mentionsLogin) return null
+
+        val romanExplanatory = lower.contains("kya hota") ||
+            lower.contains("kya hoti") ||
+            lower.contains("kya hai") ||
+            lower.contains("kaise hota") ||
+            lower.contains("meaning") ||
+            lower.contains("matlab") ||
+            lower.contains("explain")
+        val explanatoryLogin = (isExplanatoryOrOpenQuestion(lower) || romanExplanatory) &&
+            !lower.contains("करो") &&
+            !lower.contains("करें") &&
+            !lower.contains("कर दो") &&
+            !lower.contains("खोल") &&
+            !Regex("\\b(open|start|show|launch|do|please|karo|kholo)\\b").containsMatchIn(lower)
+        if (explanatoryLogin) return null
+
+        val bossLabel = if (ownerName.isNotBlank()) "$ownerName बॉस" else "बॉस"
+        return AliBrainResult(
+            replyText = "जी $bossLabel, ALI AI का Google Login और Account पेज खोल रहा हूँ।",
+            spokenLanguage = AssistantLanguage.HINDI,
+            actions = listOf(DeviceAction(ActionType.OPEN_LOGIN)),
+            suggestions = listOf("क्लाउड सिंक करो", "मेरी यादें बताओ")
         )
     }
 }

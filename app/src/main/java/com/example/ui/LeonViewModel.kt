@@ -91,6 +91,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 private const val TAG = "LeonViewModel"
@@ -267,6 +268,9 @@ class LeonViewModel(
     private val _openCallAssistantTrigger = MutableStateFlow(0)
     val openCallAssistantTrigger: StateFlow<Int> = _openCallAssistantTrigger.asStateFlow()
 
+    private val _openLoginTrigger = MutableStateFlow(0)
+    val openLoginTrigger: StateFlow<Int> = _openLoginTrigger.asStateFlow()
+
     private val socialMediaEngine by lazy { SocialMediaEngine(appContext) }
 
     private val sixthSenseEngine = SixthSenseEngine(
@@ -288,6 +292,7 @@ class LeonViewModel(
 
     init {
         LeonSpeaker.init(appContext)
+        SilentVoiceCaptureEngine.prewarmEngine(appContext)
         HumanNeuralVoiceEngine.prewarmCommonPhrases(appContext)
         LeonSpeaker.setOnSpeechIdleListener {
             if (!VoiceServiceBridge.foregroundMicActive.value) {
@@ -391,6 +396,7 @@ class LeonViewModel(
 
     fun prepareForegroundMicCapture() {
         VoiceServiceBridge.setForegroundMicActive(true)
+        SilentVoiceCaptureEngine.cancel("service")
         LeonSpeaker.stop(notifyIdle = false)
         if (VoiceServiceBridge.alwaysReadyRunning.value) {
             LeonVoiceService.pauseListeningForForegroundMic(appContext)
@@ -1208,6 +1214,10 @@ class LeonViewModel(
                 _openCallAssistantTrigger.value += 1
                 "Opened AI Call Receptionist"
             }
+            ActionType.OPEN_LOGIN -> {
+                _openLoginTrigger.value += 1
+                "Opened ALI AI Login & Account"
+            }
             else -> withContext(Dispatchers.IO) { executor.execute(action).logMessage }
         }
     }
@@ -1391,12 +1401,16 @@ class LeonViewModel(
         viewModelScope.launch {
             withContext(NonCancellable) {
                 try {
-                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                    withContext(Dispatchers.IO) {
+                        withTimeoutOrNull(600L) {
+                            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
                     runCatching { Firebase.auth.signOut() }
-                    _statusBanner.value = "Signed out of Google Cloud Sync. Local memories stay safe on device."
+                    _statusBanner.value = "Signed out of ALI AI Account. Sign in again to continue."
                 }
             }
         }

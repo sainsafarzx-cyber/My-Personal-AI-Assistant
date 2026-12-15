@@ -47,6 +47,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -55,8 +57,46 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class ExampleRobolectricTest {
 
+    private val composeRule = createAndroidComposeRule<MainActivity>()
+
+    private val authSetupRule = object : ExternalResource() {
+        override fun before() {
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val app = com.google.firebase.FirebaseApp.getApps(ctx).firstOrNull()
+                ?: com.google.firebase.FirebaseApp.initializeApp(ctx)
+            if (app != null) {
+                val userInfo = com.google.firebase.auth.internal.zzz(
+                    "test_uid_rahul_01",
+                    "google.com",
+                    "Rahul Boss",
+                    null,
+                    "rahul.boss@example.com",
+                    "+919876543210",
+                    true,
+                    null
+                )
+                val fakeUser = com.google.firebase.auth.internal.zzad(app, listOf(userInfo))
+                val tokenClass = Class.forName("com.google.android.gms.internal.firebase-auth-api.zzaia")
+                val tokenObj = tokenClass.getConstructor(
+                    String::class.java,
+                    String::class.java,
+                    java.lang.Long::class.java,
+                    String::class.java
+                ).newInstance("test-refresh-token", "test-access-token", 3600L, "Bearer")
+                fakeUser::class.java.getMethod("zza", tokenClass).invoke(fakeUser, tokenObj)
+                com.google.firebase.auth.FirebaseAuth.getInstance(app).updateCurrentUser(fakeUser)
+            }
+        }
+
+        override fun after() {
+            runCatching {
+                com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
+            }
+        }
+    }
+
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val ruleChain: RuleChain = RuleChain.outerRule(authSetupRule).around(composeRule)
 
     @Test
     fun `read app name and wake greeting from context`() {
@@ -2429,5 +2469,183 @@ class ExampleRobolectricTest {
 
         assertEquals(com.example.core.VoiceGender.FEMALE, com.example.core.LeonRuntimePrefs.getVoiceGender(context))
         assertEquals("Zephyr", com.example.core.LeonRuntimePrefs.getHumanVoicePersona(context))
+    }
+
+    @Test
+    fun `fast voice capture prioritizes user voice waits patiently and accepts clear short hindi commands on first try`() {
+        // Patient dynamic trailing silence: gives speakers breathing room on short/mid phrases and adds margin in continuous mode
+        val shortTapLimit = com.example.audio.SilentVoiceCaptureEngine.computeTrailingSilenceLimitMs(
+            speechActiveMs = 900L,
+            continuousWait = false
+        )
+        val mediumTapLimit = com.example.audio.SilentVoiceCaptureEngine.computeTrailingSilenceLimitMs(
+            speechActiveMs = 2_500L,
+            continuousWait = false
+        )
+        val longTapLimit = com.example.audio.SilentVoiceCaptureEngine.computeTrailingSilenceLimitMs(
+            speechActiveMs = 6_000L,
+            continuousWait = false
+        )
+        val continuousShortLimit = com.example.audio.SilentVoiceCaptureEngine.computeTrailingSilenceLimitMs(
+            speechActiveMs = 900L,
+            continuousWait = true
+        )
+        assertTrue(shortTapLimit >= 900L)
+        assertTrue(mediumTapLimit >= 800L)
+        assertTrue(shortTapLimit > longTapLimit)
+        assertTrue(continuousShortLimit > shortTapLimit)
+
+        // Trailing dead-silence trimming retains active speech + cushion and keeps 16-bit PCM even byte alignment
+        val fullPcm = ByteArray(16_000) { 1 }
+        val trimmed = com.example.audio.SilentVoiceCaptureEngine.trimTrailingSilenceTail(
+            pcmBytes = fullPcm,
+            lastActiveByteEnd = 5_001,
+            tailCushionBytes = 2_000
+        )
+        assertTrue(trimmed.size in 6_900..7_002)
+        assertEquals(0, trimmed.size % 2)
+        // If voice continued near end, retains full buffer
+        val untrimmed = com.example.audio.SilentVoiceCaptureEngine.trimTrailingSilenceTail(
+            pcmBytes = fullPcm,
+            lastActiveByteEnd = 15_500,
+            tailCushionBytes = 2_000
+        )
+        assertEquals(fullPcm.size, untrimmed.size)
+
+        // STT prompt explicitly prioritizes primary close speaker voice over background noise on the first pass
+        val sttPrompt = com.example.audio.SilentVoiceCaptureEngine.buildTranscriptionPrompt("hi-IN")
+        assertTrue(sttPrompt.contains("Prioritize the main close speaker's voice", ignoreCase = true))
+        assertTrue(sttPrompt.contains("first pass", ignoreCase = true))
+
+        // Valid short Hindi/Hinglish/English words with matras & punctuation are never rejected as unclear fragments
+        listOf(
+            "हाँ", "हाँ?", "जी", "नहीं", "क्या", "क्या?", "क्यों",
+            "खोलो", "बता", "बताओ", "चलो", "रोको", "yes", "no", "open", "play"
+        ).forEach { validWord ->
+            assertFalse(
+                "Expected clear short input '$validWord' to execute on first try",
+                LocalCommandRouter.isUnclearOrFragmentPrompt(validWord)
+            )
+        }
+        // Real non-speech fillers stay blocked
+        listOf("...", "hmm", "अं", "अं?").forEach { filler ->
+            assertTrue(
+                "Expected non-speech filler '$filler' to be flagged",
+                LocalCommandRouter.isUnclearOrFragmentPrompt(filler)
+            )
+        }
+    }
+
+    @Test
+    fun `instant speech onset sensitivity and voice login routing work accurately`() {
+        val (quietTrigger, quietSustain) =
+            com.example.audio.SilentVoiceCaptureEngine.computeAdaptiveThresholds(80.0)
+        // Ultra-sensitive floor lets first-millisecond speech trigger immediately
+        assertEquals(175.0, quietTrigger, 1.0)
+        assertEquals(135.0, quietSustain, 1.0)
+
+        val telemetry = DeviceTelemetry(batteryPercent = 90, internetConnected = true)
+        fun route(cmd: String) = LocalCommandRouter.tryFastPath(
+            rawPrompt = cmd,
+            defaultLanguage = AssistantLanguage.HINDI,
+            telemetry = telemetry,
+            notifications = emptyList(),
+            tasks = emptyList(),
+            isDeviceLocked = false,
+            ownerName = "राहुल"
+        )
+
+        val hindiLogin = route("लॉगिन करो")
+        assertNotNull(hindiLogin)
+        assertEquals(ActionType.OPEN_LOGIN, hindiLogin!!.actions.first().type)
+
+        val accountOpen = route("अकाउंट खोलो")
+        assertNotNull(accountOpen)
+        assertEquals(ActionType.OPEN_LOGIN, accountOpen!!.actions.first().type)
+
+        val englishLogin = route("open google login")
+        assertNotNull(englishLogin)
+        assertEquals(ActionType.OPEN_LOGIN, englishLogin!!.actions.first().type)
+
+        // Explanatory or bank queries should not open ALI account login
+        assertNull(route("login kya hota hai?"))
+        assertNull(route("my bank account balance"))
+    }
+
+    @Test
+    fun `phone auth helper normalizes indian and international numbers and validates 6 digit otp`() {
+        assertEquals("+919876543210", com.example.auth.PhoneAuthHelper.normalizePhoneNumber("9876543210"))
+        assertEquals("+919876543210", com.example.auth.PhoneAuthHelper.normalizePhoneNumber("09876543210"))
+        assertEquals("+919876543210", com.example.auth.PhoneAuthHelper.normalizePhoneNumber("+91 98765-43210"))
+        assertEquals("+14155552671", com.example.auth.PhoneAuthHelper.normalizePhoneNumber("+1 415 555 2671"))
+        assertNull(com.example.auth.PhoneAuthHelper.normalizePhoneNumber("12345"))
+        assertNull(com.example.auth.PhoneAuthHelper.normalizePhoneNumber("   "))
+
+        assertTrue(com.example.auth.PhoneAuthHelper.isValidOtp("123456"))
+        assertFalse(com.example.auth.PhoneAuthHelper.isValidOtp("12345"))
+        assertFalse(com.example.auth.PhoneAuthHelper.isValidOtp("12a456"))
+    }
+
+    @Test
+    fun `unauthenticated user is strictly locked at login screen with google and mobile otp options`() {
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
+        }
+        composeRule.waitForIdle()
+
+        // Entire app is strictly gated behind Login — both Google & Mobile OTP are visible, NO guest bypass or Home access
+        composeRule.onNodeWithTag("account_login_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_google_signin_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_number_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("send_otp_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("login_continue_guest_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("voice_orb_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("nav_hud").assertDoesNotExist()
+        composeRule.onNodeWithTag("command_input").assertDoesNotExist()
+    }
+
+    @Test
+    fun `authenticated account button opens profile, settings shows account card, and sign out locks app`() {
+        composeRule.waitForIdle()
+
+        // Home top bar has Account / Verified badge button
+        composeRule.onNodeWithTag("hud_login_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("account_login_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_profile_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("login_back_button").performClick()
+        composeRule.waitForIdle()
+
+        // Menu drawer also opens Account screen
+        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("hud_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_login_item").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account_profile_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("login_back_button").performClick()
+        composeRule.waitForIdle()
+
+        // Settings screen displays connected Account card with Sign Out
+        composeRule.onNodeWithTag("nav_security").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("permissions_list").performScrollToIndex(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account_settings_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_signout_button").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Login Required", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Signing out immediately locks the entire app back to Login Gate (Google + Mobile OTP)
+        composeRule.onNodeWithTag("account_login_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_google_signin_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_number_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_orb_button").assertDoesNotExist()
     }
 }

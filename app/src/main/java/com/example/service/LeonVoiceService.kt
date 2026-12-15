@@ -18,6 +18,8 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -46,6 +48,7 @@ import com.example.audio.SilentSpeechAudioGate
 import com.example.audio.SilentVoiceCaptureEngine
 import com.example.automation.LeonActionExecutor
 import com.example.core.LeonRuntimePrefs
+import com.example.core.VoiceGender
 import com.example.data.ActionType
 import com.example.data.AliBrainResult
 import com.example.data.AssistantLanguage
@@ -414,6 +417,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         com.example.core.ensureFirebaseAndAppCheckInitialized(applicationContext)
+        SilentVoiceCaptureEngine.prewarmEngine(applicationContext)
         HumanNeuralVoiceEngine.prewarmCommonPhrases(applicationContext)
         createNotificationChannel()
         tts = TextToSpeech(this, this)
@@ -501,7 +505,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         !LeonSpeaker.isSpeaking.value &&
                         !HumanNeuralVoiceEngine.isSpeaking.value
                     ) {
-                        scheduleListen(delayMs = 80L)
+                        scheduleListen(delayMs = 25L)
                     }
                 } else if (!shouldStaySticky()) {
                     stopSelf()
@@ -545,7 +549,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                 )
                 if (!VoiceServiceBridge.foregroundMicActive.value) {
-                    scheduleListen(delayMs = 120L)
+                    scheduleListen(delayMs = 25L)
                 }
             }
 
@@ -580,7 +584,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 mainHandler.removeCallbacks(ttsWatchdogRunnable)
                 awaitingActiveCommand = true
                 VoiceServiceBridge.setOrbState(VoiceOrbState.ACTIVE_LISTENING)
-                scheduleListen(delayMs = 150L)
+                scheduleListen(delayMs = 30L)
             }
 
             ACTION_READ_LOCKSCREEN_ALERTS -> {
@@ -980,12 +984,14 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
             ).coerceAtLeast(2048)
 
             var recorder: AudioRecord? = null
+            var noiseSuppressor: NoiseSuppressor? = null
+            var echoCanceler: AcousticEchoCanceler? = null
             var detectedSpeech = false
             var recorderInitOk = false
             try {
                 recorder = runCatching {
                     AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
                         sampleRate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
@@ -993,7 +999,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     )
                 }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
                     ?: AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.MIC,
                         sampleRate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
@@ -1001,8 +1007,18 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                     )
                 if (recorder.state == AudioRecord.STATE_INITIALIZED) {
                     recorderInitOk = true
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = runCatching {
+                            NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                        }.getOrNull()
+                    }
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = runCatching {
+                            AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                        }.getOrNull()
+                    }
                     recorder.startRecording()
-                    val frame = ShortArray(640)
+                    val frame = ShortArray(160)
                     var warmupFrames = 0
                     var calibratedFloor = false
                     var noiseFloorRms = 140.0
@@ -1018,7 +1034,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                         }
                         val read = recorder.read(frame, 0, frame.size)
                         if (read > 0) {
-                            // Skip brief mic startup click frame
+                            // Skip brief 10ms mic startup click frame
                             if (warmupFrames < 1) {
                                 warmupFrames++
                                 continue
@@ -1031,27 +1047,29 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                             val rms = sqrt(sumSq / read)
                             if (!calibratedFloor) {
                                 calibratedFloor = true
-                                noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                                noiseFloorRms = rms.coerceIn(60.0, 650.0)
                             }
-                            val threshold = maxOf(260.0, noiseFloorRms * 1.85)
+                            val threshold = maxOf(175.0, noiseFloorRms * 1.85)
                             if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (rms > threshold * 1.15 || consecutiveHotFrames >= 2) {
+                                if (rms > threshold * 1.05 || consecutiveHotFrames >= 2) {
                                     detectedSpeech = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
-                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
+                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(55.0, 750.0)
                             }
                         } else {
-                            delay(50L)
+                            delay(15L)
                         }
                     }
                 }
             } catch (_: Exception) {
                 // Mic unavailable or in use; fall back calmly
             } finally {
+                runCatching { noiseSuppressor?.release() }
+                runCatching { echoCanceler?.release() }
                 runCatching {
                     recorder?.stop()
                     recorder?.release()
@@ -1154,7 +1172,12 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 },
                 onSpeechEnded = {
                     isListening = false
-                    VoiceServiceBridge.setPartialTranscript("समझ रही हूँ...")
+                    val thinkingText = if (LeonRuntimePrefs.getVoiceGender(applicationContext) == VoiceGender.MALE) {
+                        "समझ रहा हूँ..."
+                    } else {
+                        "समझ रही हूँ..."
+                    }
+                    VoiceServiceBridge.setPartialTranscript(thinkingText)
                     mainHandler.removeCallbacks(listenWatchdogRunnable)
                     mainHandler.postDelayed(listenWatchdogRunnable, LISTEN_WATCHDOG_MS)
                 },
@@ -1180,7 +1203,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                             VoiceServiceBridge.setOrbState(
                                 if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                             )
-                            scheduleListen(80L)
+                            scheduleListen(25L)
                         }
                     } else {
                         awaitingActiveCommand = false
@@ -1416,9 +1439,9 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentLanguage.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_300L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 650L)
                 if (effectiveOffline) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -2116,7 +2139,7 @@ class LeonVoiceService : Service(), TextToSpeech.OnInitListener {
                 VoiceServiceBridge.setOrbState(
                     if (awaitingActiveCommand) VoiceOrbState.ACTIVE_LISTENING else VoiceOrbState.WAKE_LISTENING
                 )
-                scheduleListen(120L)
+                scheduleListen(35L)
             }
         } else {
             if (!LeonMusicEngine.isPlaying() && backgroundTimerJob?.isActive != true) {

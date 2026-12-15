@@ -9,6 +9,8 @@ import android.graphics.ImageDecoder
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Radar
@@ -74,6 +77,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -173,6 +177,7 @@ fun HudDashboardScreen(
     onOpenOfflineVision: () -> Unit = {},
     onOpenLifeCompass: () -> Unit = {},
     onOpenCallAssistant: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -181,6 +186,7 @@ fun HudDashboardScreen(
     val continuousConversationActive by viewModel.continuousConversationActive.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val prefsState by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val isThinking by viewModel.isThinking.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
@@ -189,6 +195,7 @@ fun HudDashboardScreen(
     val latestHumanReflection by viewModel.latestHumanReflection.collectAsStateWithLifecycle()
     val selectedVoiceGender by viewModel.selectedVoiceGender.collectAsStateWithLifecycle()
     val latestVoiceGender by rememberUpdatedState(selectedVoiceGender)
+    val isSignedIn = !cloudSyncState.signedInUid.isNullOrBlank()
 
     val prefs = (prefsState as? UiState.Success)?.data
     val ownerName = prefs?.ownerName.orEmpty().trim()
@@ -409,9 +416,9 @@ fun HudDashboardScreen(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, latestPreferredLocaleTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 350L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_300L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 650L)
                 if (effectiveOffline || !latestInternetConnected) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -464,7 +471,12 @@ fun HudDashboardScreen(
                 },
                 onSpeechEnded = {
                     isFgListening = false
-                    viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, "समझ रही हूँ...")
+                    val thinkingText = if (latestVoiceGender == com.example.core.VoiceGender.MALE) {
+                        "समझ रहा हूँ..."
+                    } else {
+                        "समझ रही हूँ..."
+                    }
+                    viewModel.updateForegroundOrbListening(VoiceOrbState.ACTIVE_LISTENING, thinkingText)
                 },
                 onResult = { spoken ->
                     isSilentCaptureActive = false
@@ -539,8 +551,8 @@ fun HudDashboardScreen(
             return@LaunchedEffect
         }
 
-        // Short echo settle, then directly capture via single seamless AudioRecord (no mic reopen gap!)
-        delay(120L)
+        // Ultra-short echo settle, then directly capture via single seamless AudioRecord (no mic reopen gap!)
+        delay(25L)
         if (!isActive ||
             !latestContinuousActive ||
             latestAlwaysReadyRunning ||
@@ -567,13 +579,15 @@ fun HudDashboardScreen(
             ).coerceAtLeast(2048)
 
             var recorder: AudioRecord? = null
+            var noiseSuppressor: NoiseSuppressor? = null
+            var echoCanceler: AcousticEchoCanceler? = null
             var initOk = false
             var speechDetected = false
             try {
                 @Suppress("MissingPermission")
                 recorder = runCatching {
                     AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
                         sampleRate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
@@ -581,7 +595,7 @@ fun HudDashboardScreen(
                     )
                 }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
                     ?: AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        MediaRecorder.AudioSource.MIC,
                         sampleRate,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
@@ -589,8 +603,18 @@ fun HudDashboardScreen(
                     )
                 if (recorder.state == AudioRecord.STATE_INITIALIZED) {
                     initOk = true
+                    if (NoiseSuppressor.isAvailable()) {
+                        noiseSuppressor = runCatching {
+                            NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                        }.getOrNull()
+                    }
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        echoCanceler = runCatching {
+                            AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                        }.getOrNull()
+                    }
                     recorder.startRecording()
-                    val frame = ShortArray(640)
+                    val frame = ShortArray(160)
                     var warmupFrames = 0
                     var calibratedFloor = false
                     var noiseFloorRms = 140.0
@@ -618,27 +642,29 @@ fun HudDashboardScreen(
                             val rms = sqrt(sumSq / read)
                             if (!calibratedFloor) {
                                 calibratedFloor = true
-                                noiseFloorRms = rms.coerceIn(70.0, 650.0)
+                                noiseFloorRms = rms.coerceIn(60.0, 650.0)
                             }
-                            val threshold = maxOf(260.0, noiseFloorRms * 1.85)
+                            val threshold = maxOf(175.0, noiseFloorRms * 1.85)
                             if (rms > threshold) {
                                 consecutiveHotFrames++
-                                if (rms > threshold * 1.15 || consecutiveHotFrames >= 2) {
+                                if (rms > threshold * 1.05 || consecutiveHotFrames >= 2) {
                                     speechDetected = true
                                     break
                                 }
                             } else {
                                 consecutiveHotFrames = 0
-                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(60.0, 750.0)
+                                noiseFloorRms = ((noiseFloorRms * 0.88) + (rms * 0.12)).coerceIn(55.0, 750.0)
                             }
                         } else {
-                            delay(50L)
+                            delay(15L)
                         }
                     }
                 }
             } catch (_: Exception) {
                 // AudioRecord unavailable
             } finally {
+                runCatching { noiseSuppressor?.release() }
+                runCatching { echoCanceler?.release() }
                 runCatching {
                     recorder?.stop()
                     recorder?.release()
@@ -690,7 +716,7 @@ fun HudDashboardScreen(
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) return@LaunchedEffect
 
-        delay(220L)
+        delay(120L)
         if (!isActive ||
             !latestContinuousActive ||
             latestAlwaysReadyRunning ||
@@ -850,8 +876,16 @@ fun HudDashboardScreen(
         ) {
             FeaturesHubBottomSheetContent(
                 alwaysReadyRunning = alwaysReadyRunning,
+                isSignedIn = isSignedIn,
+                signedInLabel = cloudSyncState.displayName.orEmpty()
+                    .ifBlank { cloudSyncState.userEmail.orEmpty() }
+                    .ifBlank { cloudSyncState.phoneNumber.orEmpty() },
                 onToggleAlwaysReady = {
                     viewModel.toggleAlwaysReadyMode(!alwaysReadyRunning)
+                },
+                onOpenLogin = {
+                    showFeaturesSheet = false
+                    onOpenLogin()
                 },
                 onOpenControl = {
                     showFeaturesSheet = false
@@ -971,22 +1005,49 @@ fun HudDashboardScreen(
                     )
                 }
 
-                Surface(
-                    onClick = onOpenSettings,
-                    color = Color(0xFF120C28).copy(alpha = 0.68f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.52f)),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("hud_settings_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Open Settings",
-                            tint = Color(0xFFE2E8F0),
-                            modifier = Modifier.size(22.dp)
-                        )
+                    Surface(
+                        onClick = onOpenLogin,
+                        color = if (isSignedIn) EmeraldTelemetry.copy(alpha = 0.22f) else Color(0xFF120C28).copy(alpha = 0.68f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSignedIn) EmeraldTelemetry.copy(alpha = 0.85f) else ArcCyan.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("hud_login_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = if (isSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.Person,
+                                contentDescription = if (isSignedIn) "ALI AI Account & Sync" else "Sign in with Google",
+                                tint = if (isSignedIn) EmeraldTelemetry else ArcCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenSettings,
+                        color = Color(0xFF120C28).copy(alpha = 0.68f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.52f)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("hud_settings_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Open Settings",
+                                tint = Color(0xFFE2E8F0),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1239,7 +1300,10 @@ private fun QuickFeatureGlassCard(
 @Composable
 private fun FeaturesHubBottomSheetContent(
     alwaysReadyRunning: Boolean,
+    isSignedIn: Boolean,
+    signedInLabel: String,
     onToggleAlwaysReady: () -> Unit,
+    onOpenLogin: () -> Unit,
     onOpenControl: () -> Unit,
     onOpenRadar: () -> Unit,
     onOpenCompass: () -> Unit,
@@ -1261,6 +1325,52 @@ private fun FeaturesHubBottomSheetContent(
             color = ArcCyan,
             fontWeight = FontWeight.Bold
         )
+        Surface(
+            onClick = onOpenLogin,
+            color = if (isSignedIn) EmeraldTelemetry.copy(alpha = 0.14f) else ArcCyan.copy(alpha = 0.12f),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, if (isSignedIn) EmeraldTelemetry else ArcCyan.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("menu_login_item")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isSignedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = if (isSignedIn) EmeraldTelemetry else ArcCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (isSignedIn) {
+                            "Signed in: ${signedInLabel.ifBlank { "Google Account" }}"
+                        } else {
+                            "Google Login & Cloud Account"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color(0xFFF1F5F9),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (isSignedIn) "Manage" else "Sign In",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isSignedIn) EmeraldTelemetry else ArcCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         Surface(
             onClick = onToggleAlwaysReady,
             color = if (alwaysReadyRunning) EmeraldTelemetry.copy(alpha = 0.16f) else Color(0xFF1C153A),

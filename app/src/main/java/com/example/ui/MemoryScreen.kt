@@ -1,12 +1,9 @@
 package com.example.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,11 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.GoogleAuthHelper
+import com.example.auth.GoogleSignInOutcome
 import com.example.data.AssistantLanguage
 import com.example.data.CloudSyncState
 import com.example.data.MemoryCategory
@@ -93,18 +88,8 @@ import com.example.ui.theme.HudBorder
 import com.example.ui.theme.HudSurface
 import com.example.ui.theme.HudSurfaceElevated
 import com.example.ui.theme.NeuralViolet
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-import com.google.firebase.Firebase
-import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.auth
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.util.Locale
-
-private const val AUTH_TAG = "Auth"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -219,22 +204,21 @@ fun MemoryScreen(
                 onSyncNow = { viewModel.syncCloudVaultNow() },
                 onGoogleSignIn = {
                     googleSignInLoading = true
-                    onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        scope = scope,
-                        onAuthSuccess = {
-                            googleSignInLoading = false
-                            viewModel.onGoogleSignInSuccess()
-                        },
-                        onAuthError = { msg ->
-                            googleSignInLoading = false
-                            viewModel.reportError(msg)
-                        },
-                        onAuthCancelled = {
-                            googleSignInLoading = false
+                    scope.launch {
+                        when (val outcome = GoogleAuthHelper.signInWithGoogleInteractive(context, credentialManager)) {
+                            is GoogleSignInOutcome.Success -> {
+                                googleSignInLoading = false
+                                viewModel.onGoogleSignInSuccess()
+                            }
+                            is GoogleSignInOutcome.Cancelled -> {
+                                googleSignInLoading = false
+                            }
+                            is GoogleSignInOutcome.Error -> {
+                                googleSignInLoading = false
+                                viewModel.reportError(outcome.message)
+                            }
                         }
-                    )
+                    }
                 },
                 onSignOut = { viewModel.signOutCloud(credentialManager) }
             )
@@ -701,7 +685,7 @@ private fun ForeverOwnerIdentityCard(
                         )
                         Text(
                             text = if (isSignedIn) {
-                                "Cloud Vault Connected: ${cloudSyncState.userEmail ?: cloudSyncState.displayName ?: "Google Account"}"
+                                "Cloud Vault Connected: ${cloudSyncState.userEmail ?: cloudSyncState.phoneNumber ?: cloudSyncState.displayName ?: "Verified Account"}"
                             } else {
                                 "Cloud Backup & Global Download Creator Stamp"
                             },
@@ -781,56 +765,6 @@ private fun ForeverOwnerIdentityCard(
                     }
                 }
             }
-        }
-    }
-}
-
-@SuppressLint("DiscouragedApi")
-private fun onGoogleSignInClicked(
-    context: Context,
-    credentialManager: CredentialManager,
-    scope: CoroutineScope,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    onAuthCancelled: () -> Unit = {}
-) {
-    val clientId = try {
-        val resId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (resId != 0) context.getString(resId).trim() else ""
-    } catch (_: Exception) {
-        ""
-    }
-    if (clientId.isBlank()) {
-        onAuthError("Google Sign-In configuration missing: google-services.json / default_web_client_id not configured in this build.")
-        return
-    }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-    scope.launch {
-        try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Activity context required for Google Sign-In.")
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onAuthError("Unexpected credential type returned.")
-            }
-        } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
-        } catch (e: NoCredentialException) {
-            Log.w(AUTH_TAG, "No Google credentials available on device: ${e.message}", e)
-            onAuthError("No Google account found on this device. Please add a Google account in Settings.")
-        } catch (e: Exception) {
-            Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed")
         }
     }
 }

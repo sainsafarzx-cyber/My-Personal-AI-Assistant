@@ -45,7 +45,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -78,16 +82,18 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.ai.AliAiBrain
+import com.example.auth.GoogleAuthHelper
 import com.example.automation.LeonActionExecutor
 import com.example.data.FirebaseCloudSync
 import com.example.data.LeonDatabase
 import com.example.data.LeonRepository
 import com.example.service.VoiceServiceBridge
 import com.example.ui.theme.AmberCaution
-import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepObsidian
 import com.example.ui.theme.MidnightSlate
-import com.example.ui.theme.NeuralViolet
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 const val ROUTE_HUD = "hud_dashboard"
 const val ROUTE_CHAT = "chat_screen"
@@ -100,6 +106,7 @@ const val ROUTE_OFFLINE_VISION = "offline_vision"
 const val ROUTE_SOCIAL_POSTER = "social_poster"
 const val ROUTE_LIFE_COMPASS = "life_compass"
 const val ROUTE_CALL_ASSISTANT = "call_assistant"
+const val ROUTE_LOGIN = "account_login"
 
 private data class LeonNavDestination(
     val route: String,
@@ -118,7 +125,73 @@ private val leonDestinations = listOf(
 
 @Composable
 fun LeonAppNavigation() {
+    val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    var currentUser by remember {
+        mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
+    }
+
+    DisposableEffect(Unit) {
+        val firebaseAuth = runCatching { Firebase.auth }.getOrNull()
+        val authListener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        firebaseAuth?.addAuthStateListener(authListener)
+        onDispose {
+            firebaseAuth?.removeAuthStateListener(authListener)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (currentUser == null && GoogleAuthHelper.attemptAutoSignIn(context, credentialManager)) {
+            currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        }
+    }
+
+    val activeUser = currentUser
+    if (activeUser == null) {
+        LaunchedEffect(Unit) {
+            VoiceServiceBridge.setForegroundUiActive(false)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            DeepObsidian,
+                            Color(0xFF100B26),
+                            DeepObsidian
+                        )
+                    )
+                )
+        ) {
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                AuthGateScreen(
+                    onAuthSuccess = {
+                        currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    },
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+        }
+        return
+    }
+
+    val uid = activeUser.uid
+    key(uid) {
+        AuthenticatedLeonApp(uid = uid)
+    }
+}
+
+@Composable
+private fun AuthenticatedLeonApp(uid: String) {
     val viewModel: LeonViewModel = viewModel(
+        key = uid,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -146,6 +219,7 @@ fun LeonAppNavigation() {
     val openSocialPosterTrigger by viewModel.openSocialPosterTrigger.collectAsStateWithLifecycle()
     val openLifeCompassTrigger by viewModel.openLifeCompassTrigger.collectAsStateWithLifecycle()
     val openCallAssistantTrigger by viewModel.openCallAssistantTrigger.collectAsStateWithLifecycle()
+    val openLoginTrigger by viewModel.openLoginTrigger.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var centerOrbTrigger by rememberSaveable { mutableIntStateOf(0) }
@@ -214,6 +288,14 @@ fun LeonAppNavigation() {
     LaunchedEffect(openCallAssistantTrigger) {
         if (openCallAssistantTrigger > 0) {
             navController.navigate(ROUTE_CALL_ASSISTANT) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(openLoginTrigger) {
+        if (openLoginTrigger > 0) {
+            navController.navigate(ROUTE_LOGIN) {
                 launchSingleTop = true
             }
         }
@@ -371,6 +453,11 @@ fun LeonAppNavigation() {
                                         navController.navigate(ROUTE_CALL_ASSISTANT) {
                                             launchSingleTop = true
                                         }
+                                    },
+                                    onOpenLogin = {
+                                        navController.navigate(ROUTE_LOGIN) {
+                                            launchSingleTop = true
+                                        }
                                     }
                                 )
                             }
@@ -432,7 +519,14 @@ fun LeonAppNavigation() {
                                 )
                             }
                             composable(ROUTE_SECURITY) {
-                                PermissionsScreen(viewModel = viewModel)
+                                PermissionsScreen(
+                                    viewModel = viewModel,
+                                    onOpenLogin = {
+                                        navController.navigate(ROUTE_LOGIN) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                )
                             }
                             composable(ROUTE_NEWS) {
                                 NewsScreen(
@@ -462,6 +556,13 @@ fun LeonAppNavigation() {
                                 CallAssistantScreen(
                                     viewModel = viewModel,
                                     onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(ROUTE_LOGIN) {
+                                AccountLoginScreen(
+                                    viewModel = viewModel,
+                                    onBack = { navController.popBackStack() },
+                                    onOpenMemoryVault = { navigateToTopDestination(ROUTE_MEMORY) }
                                 )
                             }
                         }

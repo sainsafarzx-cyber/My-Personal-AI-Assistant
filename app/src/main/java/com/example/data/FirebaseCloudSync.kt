@@ -131,11 +131,25 @@ class FirebaseCloudSync(
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         val user = firebaseAuth.currentUser
         _state.update {
-            it.copy(
-                signedInUid = user?.uid,
-                userEmail = user?.email,
-                displayName = user?.displayName
-            )
+            if (user != null) {
+                it.copy(
+                    signedInUid = user.uid,
+                    userEmail = user.email,
+                    phoneNumber = user.phoneNumber,
+                    displayName = user.displayName
+                )
+            } else {
+                it.copy(
+                    signedInUid = null,
+                    userEmail = null,
+                    phoneNumber = null,
+                    displayName = null,
+                    isSyncing = false,
+                    lastSyncedAtMillis = 0L,
+                    statusMessage = "",
+                    errorMessage = null
+                )
+            }
         }
         if (user != null) {
             syncScope.launch {
