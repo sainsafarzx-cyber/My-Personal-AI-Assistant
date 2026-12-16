@@ -10,7 +10,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -42,7 +41,14 @@ object GoogleAuthHelper {
 
     fun resolveWebClientId(context: Context): String? {
         return try {
-            context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotBlank() }
+            val appCtx = context.applicationContext ?: context
+            val resId = appCtx.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                appCtx.packageName
+            )
+            if (resId == 0) return null
+            appCtx.getString(resId).trim().takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
         }
