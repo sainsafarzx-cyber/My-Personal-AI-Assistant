@@ -2648,4 +2648,46 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("phone_number_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("voice_orb_button").assertDoesNotExist()
     }
+
+    @Test
+    fun `simple gmail and mobile login work seamlessly without configuration errors and sign out re-locks app`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            com.example.auth.LocalAuthSession.clear(context)
+            com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
+        }
+        composeRule.waitForIdle()
+
+        // Valid email & phone checks
+        assertTrue(com.example.auth.LocalAuthSession.isValidEmail("user@gmail.com"))
+        assertFalse(com.example.auth.LocalAuthSession.isValidEmail("invalid"))
+
+        // Sign in via simple mobile session -> unlocks app cleanly
+        composeRule.runOnUiThread {
+            com.example.auth.LocalAuthSession.signInWithPhone(context, "राहुल", "+919876543210")
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("ALI AI")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+
+        // Sign out via Settings -> locks app back to Login Gate
+        composeRule.onNodeWithTag("nav_security").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("permissions_list").performScrollToIndex(4)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_signout_button").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Login Required", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account_login_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("voice_orb_button").assertDoesNotExist()
+    }
 }

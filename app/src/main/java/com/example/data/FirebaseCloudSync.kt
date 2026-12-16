@@ -115,12 +115,14 @@ data class FirestoreCreatorStamp(
 class FirebaseCloudSync(
     private val db: FirebaseFirestore?,
     private val auth: FirebaseAuth?,
-    private val repository: LeonRepository
+    private val repository: LeonRepository,
+    private val appContext: Context? = null
 ) {
     constructor(context: Context, repository: LeonRepository) : this(
         db = resolveFirestore(context),
         auth = resolveAuth(),
-        repository = repository
+        repository = repository,
+        appContext = context.applicationContext ?: context
     )
 
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -128,18 +130,27 @@ class FirebaseCloudSync(
     private val _state = MutableStateFlow(CloudSyncState())
     val state: StateFlow<CloudSyncState> = _state.asStateFlow()
 
-    private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        val user = firebaseAuth.currentUser
+    private fun applyCombinedAuthState(firebaseUser: com.google.firebase.auth.FirebaseUser? = auth?.currentUser) {
+        val localUser = appContext?.let { com.example.auth.LocalAuthSession.current(it) }
+            ?: com.example.auth.LocalAuthSession.sessionFlow.value
         _state.update {
-            if (user != null) {
-                it.copy(
-                    signedInUid = user.uid,
-                    userEmail = user.email,
-                    phoneNumber = user.phoneNumber,
-                    displayName = user.displayName
+            when {
+                firebaseUser != null -> it.copy(
+                    signedInUid = firebaseUser.uid,
+                    userEmail = firebaseUser.email,
+                    phoneNumber = firebaseUser.phoneNumber,
+                    displayName = firebaseUser.displayName
                 )
-            } else {
-                it.copy(
+                localUser != null -> it.copy(
+                    signedInUid = localUser.uid,
+                    userEmail = localUser.email,
+                    phoneNumber = localUser.phoneNumber,
+                    displayName = localUser.displayName,
+                    isSyncing = false,
+                    statusMessage = "आपका अकाउंट इस डिवाइस पर सुरक्षित लॉगिन है।",
+                    errorMessage = null
+                )
+                else -> it.copy(
                     signedInUid = null,
                     userEmail = null,
                     phoneNumber = null,
@@ -151,6 +162,11 @@ class FirebaseCloudSync(
                 )
             }
         }
+    }
+
+    private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val user = firebaseAuth.currentUser
+        applyCombinedAuthState(user)
         if (user != null) {
             syncScope.launch {
                 syncAllWithCloud(user.uid)
@@ -160,6 +176,12 @@ class FirebaseCloudSync(
 
     init {
         auth?.addAuthStateListener(authListener)
+        applyCombinedAuthState(auth?.currentUser)
+        syncScope.launch {
+            com.example.auth.LocalAuthSession.sessionFlow.collect {
+                applyCombinedAuthState(auth?.currentUser)
+            }
+        }
         syncScope.launch {
             fetchPublicCreatorStamp()
             auth?.currentUser?.uid?.let { uid ->

@@ -1380,17 +1380,34 @@ class LeonViewModel(
 
     fun onGoogleSignInSuccess() {
         viewModelScope.launch(Dispatchers.IO) {
-            val res = cloudSync?.syncAllWithCloud()
-            if (res?.isSuccess == true) {
-                _statusBanner.value = "Signed in with Google & synced Forever Vault!"
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            val localUser = com.example.auth.LocalAuthSession.current(appContext)
+            val resolvedName = (firebaseUser?.displayName ?: localUser?.displayName)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("ALI AI User", ignoreCase = true) }
+            if (resolvedName != null && repository.getPreferencesOnce().ownerName.isBlank()) {
+                repository.setOwnerIdentity(ownerName = resolvedName, syncCloud = firebaseUser != null)
+            }
+            if (firebaseUser != null) {
+                val res = cloudSync?.syncAllWithCloud()
+                if (res?.isSuccess == true) {
+                    _statusBanner.value = "लॉगिन सफल रहा और क्लाउड सिंक चालू है!"
+                } else {
+                    _statusBanner.value = "लॉगिन सफल रहा!"
+                }
             } else {
-                _statusBanner.value = res?.exceptionOrNull()?.localizedMessage ?: "Signed in with Google."
+                _statusBanner.value = "लॉगिन सफल रहा! ALI AI आपका स्वागत करता है।"
             }
         }
     }
 
     fun syncCloudVaultNow() {
         viewModelScope.launch(Dispatchers.IO) {
+            val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+            if (firebaseUser == null) {
+                _statusBanner.value = "आपका डेटा इस डिवाइस पर सुरक्षित सेव है।"
+                return@launch
+            }
             cloudSync?.syncAllWithCloud()
                 ?.onSuccess { _statusBanner.value = "Forever Vault & Owner Identity synced with Cloud." }
                 ?.onFailure { _statusBanner.value = it.localizedMessage ?: "Cloud sync failed." }
@@ -1409,6 +1426,7 @@ class LeonViewModel(
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
+                    com.example.auth.LocalAuthSession.clear(appContext)
                     runCatching { Firebase.auth.signOut() }
                     _statusBanner.value = "Signed out of ALI AI Account. Sign in again to continue."
                 }

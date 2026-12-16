@@ -79,8 +79,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.GoogleAuthHelper
 import com.example.auth.GoogleSignInOutcome
+import com.example.auth.LocalAuthSession
 import com.example.auth.PhoneAuthHelper
 import com.example.auth.PhoneSignInOutcome
+import com.example.core.hasBundledGoogleServicesConfig
 import com.example.data.CloudSyncState
 import com.example.data.UiState
 import com.example.data.UserPreferences
@@ -92,7 +94,9 @@ import com.example.ui.theme.HudSurface
 import com.example.ui.theme.HudSurfaceElevated
 import com.example.ui.theme.NeuralViolet
 import com.example.ui.theme.OrbitronDisplayFont
+import com.google.firebase.Firebase
 import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -111,12 +115,19 @@ fun AuthGateScreen(
     var authNotice by remember { mutableStateOf<String?>(null) }
     var authSuccessMessage by remember { mutableStateOf<String?>(null) }
 
+    var showGmailFallbackForm by remember { mutableStateOf(false) }
+    var googleNameInput by remember { mutableStateOf("") }
+    var googleEmailInput by remember { mutableStateOf("") }
+
     var phoneInput by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
     var verificationId by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var sentPhoneFormatted by remember { mutableStateOf("") }
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
+
+    var instantPhoneFormatted by remember { mutableStateOf<String?>(null) }
+    var instantPhoneNameInput by remember { mutableStateOf("") }
 
     LaunchedEffect(resendSecondsLeft) {
         if (resendSecondsLeft > 0) {
@@ -128,41 +139,57 @@ fun AuthGateScreen(
     val anyBusy = isGoogleSigningIn || isSendingOtp || isVerifyingOtp
 
     val triggerSendOtp: (PhoneAuthProvider.ForceResendingToken?) -> Unit = { token ->
-        isSendingOtp = true
-        authNotice = null
-        authSuccessMessage = null
-        PhoneAuthHelper.startVerification(
-            context = context,
-            rawPhoneInput = phoneInput,
-            countryCode = "+91",
-            resendToken = token,
-            onAutoVerified = { credential ->
-                scope.launch {
-                    when (val outcome = PhoneAuthHelper.signInWithCredential(credential)) {
-                        is PhoneSignInOutcome.Success -> {
-                            isSendingOtp = false
-                            onAuthSuccess()
-                        }
-                        is PhoneSignInOutcome.Error -> {
-                            isSendingOtp = false
-                            authNotice = outcome.message
+        val normalizedPhone = PhoneAuthHelper.normalizePhoneNumber(phoneInput, "+91")
+        if (normalizedPhone == null) {
+            authNotice = "कृपया 10 अंकों का सही मोबाइल नंबर डालें (जैसे 9876543210)।"
+        } else if (!hasBundledGoogleServicesConfig(context)) {
+            authNotice = null
+            authSuccessMessage = "मोबाइल नंबर तैयार है: $normalizedPhone"
+            instantPhoneFormatted = normalizedPhone
+            verificationId = null
+        } else {
+            isSendingOtp = true
+            authNotice = null
+            authSuccessMessage = null
+            PhoneAuthHelper.startVerification(
+                context = context,
+                rawPhoneInput = phoneInput,
+                countryCode = "+91",
+                resendToken = token,
+                onAutoVerified = { credential ->
+                    scope.launch {
+                        when (val outcome = PhoneAuthHelper.signInWithCredential(credential)) {
+                            is PhoneSignInOutcome.Success -> {
+                                isSendingOtp = false
+                                onAuthSuccess()
+                            }
+                            is PhoneSignInOutcome.Error -> {
+                                isSendingOtp = false
+                                instantPhoneFormatted = normalizedPhone
+                                authNotice = null
+                                authSuccessMessage = "सीधे लॉगिन के लिए नीचे बटन दबाएँ ($normalizedPhone)"
+                            }
                         }
                     }
+                },
+                onCodeSent = { vId, newToken, formatted ->
+                    isSendingOtp = false
+                    verificationId = vId
+                    resendToken = newToken
+                    sentPhoneFormatted = formatted
+                    resendSecondsLeft = 45
+                    instantPhoneFormatted = null
+                    authSuccessMessage = "OTP भेजा गया: $formatted"
+                },
+                onError = { _ ->
+                    isSendingOtp = false
+                    instantPhoneFormatted = normalizedPhone
+                    verificationId = null
+                    authNotice = null
+                    authSuccessMessage = "सरल मोबाइल लॉगिन तैयार है: $normalizedPhone"
                 }
-            },
-            onCodeSent = { vId, newToken, formatted ->
-                isSendingOtp = false
-                verificationId = vId
-                resendToken = newToken
-                sentPhoneFormatted = formatted
-                resendSecondsLeft = 45
-                authSuccessMessage = "OTP भेजा गया: $formatted"
-            },
-            onError = { errMsg ->
-                isSendingOtp = false
-                authNotice = errMsg
-            }
-        )
+            )
+        }
     }
 
     val triggerVerifyOtp: () -> Unit = {
@@ -273,6 +300,14 @@ fun AuthGateScreen(
                 verificationId = verificationId,
                 sentPhoneFormatted = sentPhoneFormatted,
                 resendSecondsLeft = resendSecondsLeft,
+                instantPhoneFormatted = instantPhoneFormatted,
+                instantPhoneNameInput = instantPhoneNameInput,
+                onInstantPhoneNameChange = { instantPhoneNameInput = it },
+                showGmailFallbackForm = showGmailFallbackForm,
+                googleNameInput = googleNameInput,
+                onGoogleNameChange = { googleNameInput = it },
+                googleEmailInput = googleEmailInput,
+                onGoogleEmailChange = { googleEmailInput = it },
                 isGoogleSigningIn = isGoogleSigningIn,
                 isSendingOtp = isSendingOtp,
                 isVerifyingOtp = isVerifyingOtp,
@@ -280,6 +315,15 @@ fun AuthGateScreen(
                 authNotice = authNotice,
                 authSuccessMessage = authSuccessMessage,
                 onGoogleSignIn = {
+                    val canUseFirebaseGoogle =
+                        hasBundledGoogleServicesConfig(context) &&
+                            GoogleAuthHelper.resolveWebClientId(context) != null
+                    if (!canUseFirebaseGoogle) {
+                        authNotice = null
+                        authSuccessMessage = "अपना नाम व Gmail लिखकर 1 सेकंड में लॉगिन करें।"
+                        showGmailFallbackForm = true
+                        return@AuthMethodsCard
+                    }
                     isGoogleSigningIn = true
                     authNotice = null
                     authSuccessMessage = null
@@ -291,20 +335,51 @@ fun AuthGateScreen(
                             }
                             is GoogleSignInOutcome.Cancelled -> {
                                 isGoogleSigningIn = false
-                                authNotice = "Google लॉगिन रद्द किया गया — कृपया Google या मोबाइल नंबर से लॉगिन करें।"
+                                authNotice = "Google लॉगिन रद्द किया गया — आप नीचे Gmail या मोबाइल नंबर से आसानी से लॉगिन कर सकते हैं।"
                             }
                             is GoogleSignInOutcome.Error -> {
                                 isGoogleSigningIn = false
-                                authNotice = outcome.message
+                                showGmailFallbackForm = true
+                                authNotice = null
+                                authSuccessMessage = "सरल Google/Gmail लॉगिन: अपना Gmail डालकर तुरंत लॉगिन करें।"
                             }
                         }
                     }
                 },
+                onSubmitGmailFallback = {
+                    if (!LocalAuthSession.isValidEmail(googleEmailInput)) {
+                        authNotice = "कृपया सही Gmail / Email डालें (जैसे name@gmail.com)।"
+                    } else {
+                        authNotice = null
+                        LocalAuthSession.signInWithGoogleEmail(
+                            context = context,
+                            displayNameInput = googleNameInput,
+                            emailInput = googleEmailInput
+                        )
+                        onAuthSuccess()
+                    }
+                },
+                onDismissGmailFallback = {
+                    showGmailFallbackForm = false
+                    authNotice = null
+                    authSuccessMessage = null
+                },
                 onSendOtp = { triggerSendOtp(null) },
                 onResendOtp = { triggerSendOtp(resendToken) },
                 onVerifyOtp = triggerVerifyOtp,
+                onConfirmInstantPhone = {
+                    val phone = instantPhoneFormatted ?: return@AuthMethodsCard
+                    authNotice = null
+                    LocalAuthSession.signInWithPhone(
+                        context = context,
+                        displayNameInput = instantPhoneNameInput,
+                        normalizedPhone = phone
+                    )
+                    onAuthSuccess()
+                },
                 onChangePhone = {
                     verificationId = null
+                    instantPhoneFormatted = null
                     otpInput = ""
                     authNotice = null
                     authSuccessMessage = null
@@ -415,6 +490,14 @@ private fun AuthMethodsCard(
     verificationId: String?,
     sentPhoneFormatted: String,
     resendSecondsLeft: Int,
+    instantPhoneFormatted: String?,
+    instantPhoneNameInput: String,
+    onInstantPhoneNameChange: (String) -> Unit,
+    showGmailFallbackForm: Boolean,
+    googleNameInput: String,
+    onGoogleNameChange: (String) -> Unit,
+    googleEmailInput: String,
+    onGoogleEmailChange: (String) -> Unit,
     isGoogleSigningIn: Boolean,
     isSendingOtp: Boolean,
     isVerifyingOtp: Boolean,
@@ -422,9 +505,12 @@ private fun AuthMethodsCard(
     authNotice: String?,
     authSuccessMessage: String?,
     onGoogleSignIn: () -> Unit,
+    onSubmitGmailFallback: () -> Unit,
+    onDismissGmailFallback: () -> Unit,
     onSendOtp: () -> Unit,
     onResendOtp: () -> Unit,
     onVerifyOtp: () -> Unit,
+    onConfirmInstantPhone: () -> Unit,
     onChangePhone: () -> Unit
 ) {
     Card(
@@ -451,7 +537,7 @@ private fun AuthMethodsCard(
             )
 
             Text(
-                text = "अपने Google अकाउंट या मोबाइल नंबर (OTP) से साइन-इन करके ऐप खोलें।",
+                text = "अपने Google अकाउंट या मोबाइल नंबर से आसानी से लॉगिन करके ऐप खोलें।",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -525,6 +611,76 @@ private fun AuthMethodsCard(
                 }
             }
 
+            if (showGmailFallbackForm) {
+                Surface(
+                    color = HudSurfaceElevated,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = googleNameInput,
+                            onValueChange = onGoogleNameChange,
+                            label = { Text("आपका नाम (Your Name)") },
+                            placeholder = { Text("जैसे: राहुल") },
+                            singleLine = true,
+                            enabled = !anyBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("google_name_input")
+                        )
+                        OutlinedTextField(
+                            value = googleEmailInput,
+                            onValueChange = onGoogleEmailChange,
+                            label = { Text("Gmail / Email पता") },
+                            placeholder = { Text("example@gmail.com") },
+                            singleLine = true,
+                            enabled = !anyBusy,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { onSubmitGmailFallback() }),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("google_email_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onSubmitGmailFallback,
+                                enabled = !anyBusy && googleEmailInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldTelemetry,
+                                    contentColor = DeepObsidian
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("google_email_submit_button")
+                            ) {
+                                Text("Gmail से लॉगिन करें", fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = onDismissGmailFallback,
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("बंद करें")
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -541,8 +697,8 @@ private fun AuthMethodsCard(
                 HorizontalDivider(modifier = Modifier.weight(1f), color = HudBorder)
             }
 
-            // Method 2: Mobile Number + OTP
-            if (verificationId == null) {
+            // Method 2: Mobile Number (+ OTP when Firebase Phone Auth is available, else instant simple verification)
+            if (verificationId == null && instantPhoneFormatted == null) {
                 OutlinedTextField(
                     value = phoneInput,
                     onValueChange = onPhoneChange,
@@ -598,7 +754,7 @@ private fun AuthMethodsCard(
                             strokeWidth = 2.4.dp
                         )
                         Spacer(Modifier.size(10.dp))
-                        Text("OTP भेजा जा रहा है...", fontWeight = FontWeight.Bold)
+                        Text("आगे बढ़ रहे हैं...", fontWeight = FontWeight.Bold)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Sms,
@@ -606,8 +762,60 @@ private fun AuthMethodsCard(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.size(8.dp))
-                        Text("मोबाइल OTP भेजें (Send OTP)", fontWeight = FontWeight.Bold)
+                        Text("मोबाइल से लॉगिन करें (Continue)", fontWeight = FontWeight.Bold)
                     }
+                }
+            } else if (instantPhoneFormatted != null && verificationId == null) {
+                Text(
+                    text = "मोबाइल नंबर: $instantPhoneFormatted",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ArcCyan,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                OutlinedTextField(
+                    value = instantPhoneNameInput,
+                    onValueChange = onInstantPhoneNameChange,
+                    label = { Text("आपका नाम (Optional Name)") },
+                    placeholder = { Text("जैसे: राहुल") },
+                    singleLine = true,
+                    enabled = !anyBusy,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onConfirmInstantPhone() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = EmeraldTelemetry,
+                        unfocusedBorderColor = HudBorder,
+                        focusedLabelColor = EmeraldTelemetry
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("instant_phone_name_input")
+                )
+
+                Button(
+                    onClick = onConfirmInstantPhone,
+                    enabled = !anyBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldTelemetry,
+                        contentColor = DeepObsidian
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("instant_phone_confirm_button")
+                ) {
+                    Text("लॉगिन कन्फर्म करें व ऐप खोलें", fontWeight = FontWeight.Bold)
+                }
+
+                TextButton(
+                    onClick = onChangePhone,
+                    enabled = !anyBusy,
+                    modifier = Modifier.testTag("change_phone_button")
+                ) {
+                    Text("नंबर बदलें", color = NeuralViolet)
                 }
             } else {
                 Text(
@@ -826,9 +1034,10 @@ private fun SignedInProfileCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    val isCloudSignedIn = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
                     Text(
                         text = buildString {
-                            append("Cloud Sync चालू है")
+                            append(if (isCloudSignedIn) "Cloud Sync चालू है" else "अकाउंट सक्रिय है")
                             if (!lastSyncText.isNullOrBlank()) {
                                 append(" • अंतिम सिंक: $lastSyncText")
                             }

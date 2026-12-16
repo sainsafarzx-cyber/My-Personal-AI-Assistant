@@ -131,6 +131,10 @@ fun LeonAppNavigation() {
     var currentUser by remember {
         mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
     }
+    val localSession by com.example.auth.LocalAuthSession.sessionFlow.collectAsStateWithLifecycle()
+    val persistedLocalUser = remember(context, localSession) {
+        localSession ?: com.example.auth.LocalAuthSession.current(context)
+    }
 
     DisposableEffect(Unit) {
         val firebaseAuth = runCatching { Firebase.auth }.getOrNull()
@@ -144,13 +148,13 @@ fun LeonAppNavigation() {
     }
 
     LaunchedEffect(Unit) {
-        if (currentUser == null && GoogleAuthHelper.attemptAutoSignIn(context, credentialManager)) {
+        if (currentUser == null && persistedLocalUser == null && GoogleAuthHelper.attemptAutoSignIn(context, credentialManager)) {
             currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
         }
     }
 
-    val activeUser = currentUser
-    if (activeUser == null) {
+    val activeUid = currentUser?.uid ?: persistedLocalUser?.uid
+    if (activeUid.isNullOrBlank()) {
         LaunchedEffect(Unit) {
             VoiceServiceBridge.setForegroundUiActive(false)
         }
@@ -182,9 +186,8 @@ fun LeonAppNavigation() {
         return
     }
 
-    val uid = activeUser.uid
-    key(uid) {
-        AuthenticatedLeonApp(uid = uid)
+    key(activeUid) {
+        AuthenticatedLeonApp(uid = activeUid)
     }
 }
 
